@@ -1,0 +1,15 @@
+# 0065 — Walk-in receipt pickup within the original hold window
+
+The customer's receipt capability remains usable while the order is PAID or DISPENSING and its held slots remain inside the original pickup deadline (default 30 minutes after payment). An individual signed door command has a separate, shorter TTL (default 60 seconds). A terminal/expired command does not itself cancel pickup rights or authorize an immediate refund.
+
+Migration `20261201_walkin_pickup_window.sql` replaces `flow.request_pickup`. It authenticates the receipt and kiosk, rejects preorders, checks order state and fresh kiosk heartbeat, locks held slots and command rows, and defers to pending MQTT evidence/open doors. A live command is reused. Once all prior signed commands and manual retries can no longer actuate, an explicit request may create new commands for slots still held by this order. New expiries are capped by each slot's original hold deadline; no click extends that deadline. Commands are not created for slots already released after collection. Completed and other terminal orders remain ineligible.
+
+The ordinary manual retry endpoint and firmware signatures, cooldown, deduplication and capability checks remain unchanged. Kiosk receipt UI retains that retry path and separately offers a new explicit pickup request after 60 seconds; timers do not send commands automatically. Receipt credentials remain in component memory and are cleared on exit.
+
+For walk-in device FAILED events within the hold, the individual command becomes FAILED without immediately failing the order. Dispatcher exhaustion already follows that rule. The pickup-expiry job remains the authority for missed pickup: it invokes the existing dispense_failed/refund allocation flow once the hold expires, deferring while a door is open or durable MQTT evidence is pending. Explicit seller fault reports, preorders and quality replacement flows retain their own rules. Creating a refund request does not execute a bank transfer.
+
+Known request_pickup SQL guards map to 409 problem responses with Vietnamese detail and an additive `code` extension. Unrecognized SQL messages stay with the global sanitized handler. Endpoint paths and request/result schemas are unchanged; generated contracts are not hand-edited.
+
+Validation: API build and 25 focused unit tests pass. Fourteen SQL assertions pass in a rolled-back transaction on the existing local verification database, including live reuse, repeated renewal, wrong receipt/kiosk, stale heartbeat, completed order, pending evidence, unchanged hold and exactly one incident/refund at expiry. Fourteen kiosk browser cases pass with mocked APIs. Full HTTP integration fixtures were updated and compile, but their execution requires a current fully migrated isolated API test database; the available local verification snapshot is older. No host migration, real payment or physical door operation was performed.
+
+Deployment requires applying the new migration and deploying the matching BE and kiosk web changes. This source change does not repair already refunded/failed orders or retroactively extend expired holds.

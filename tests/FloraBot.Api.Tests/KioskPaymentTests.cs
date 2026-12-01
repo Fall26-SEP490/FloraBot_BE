@@ -1,3 +1,4 @@
+using DotNetCore.CAP;
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
@@ -18,15 +19,17 @@ namespace FloraBot.Api.Tests;
 public sealed class KioskPaymentTests(ApiFactory factory) : IClassFixture<ApiFactory>
 {
     [Theory]
-    [InlineData(false, false, false, false, false)]
-    [InlineData(true, false, false, false, false)]
-    [InlineData(false, true, false, false, false)]
-    [InlineData(false, true, true, false, false)]
-    [InlineData(false, false, false, true, false)]
-    [InlineData(false, true, false, true, false)]
-    [InlineData(false, false, false, false, true)]
-    [InlineData(true, false, false, true, true)]
-    public async Task CheckoutPaymentDispensesOnceAndProtectsKioskAndCustomer(bool signedIn, bool failDoor, bool reportFault, bool viaInbox, bool recoverAfterOffline)
+    [InlineData(false, false, false, false, false, false)]
+    [InlineData(true, false, false, false, false, false)]
+    [InlineData(false, true, false, false, false, false)]
+    [InlineData(false, true, true, false, false, false)]
+    [InlineData(false, false, false, true, false, false)]
+    [InlineData(false, true, false, true, false, false)]
+    [InlineData(false, false, false, false, true, false)]
+    [InlineData(true, false, false, true, true, false)]
+    [InlineData(false, false, false, true, true, true)]
+    [InlineData(true, false, false, true, true, true)]
+    public async Task CheckoutPaymentDispensesOnceAndProtectsKioskAndCustomer(bool signedIn, bool failDoor, bool reportFault, bool viaInbox, bool recoverAfterOffline, bool renewExpiredCommand)
     {
         var annualPackage = Guid.Parse("20000000-0000-0000-0000-00000000000d");
         var seller = Guid.NewGuid();
@@ -267,6 +270,60 @@ public sealed class KioskPaymentTests(ApiFactory factory) : IClassFixture<ApiFac
         await using var command = source.CreateCommand("SELECT cmd_id FROM kiosk_ops.unlock_tokens WHERE order_id=@id AND status='ISSUED'");
         command.Parameters.AddWithValue("id", paid.Orders[0].Id);
         var cmd = (Guid)(await command.ExecuteScalarAsync())!;
+        if (renewExpiredCommand)
+        {
+            var pickupPath = $"/api/kiosks/{kiosk}/flows/request_pickup";
+            var pickup = new { p_order = paid.Orders[0].Id, p_tracking = paid.Orders[0].TrackingToken };
+            // A failed signed command must finish its TTL before a replacement.
+            await using (var settle = source.CreateCommand("UPDATE kiosk_ops.unlock_tokens SET status='FAILED' WHERE cmd_id=@cmd"))
+            {
+                settle.Parameters.AddWithValue("cmd", cmd); await settle.ExecuteNonQueryAsync();
+                var active = await client.PostAsJsonAsync(pickupPath, pickup);
+                Assert.Equal(HttpStatusCode.Conflict, active.StatusCode);
+                Assert.Equal("PICKUP_COMMAND_ACTIVE", (await active.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+            }
+            for (var renewal = 0; renewal < 2; renewal++)
+            {
+                await using var expireCommand = source.CreateCommand("UPDATE kiosk_ops.unlock_tokens SET issued_at=CURRENT_TIMESTAMP-interval '2 minutes',expires_at=CURRENT_TIMESTAMP-interval '1 second' WHERE cmd_id=@cmd");
+                expireCommand.Parameters.AddWithValue("cmd", cmd); await expireCommand.ExecuteNonQueryAsync();
+                // Durable unprocessed sensor evidence takes precedence over renewal.
+                var pendingEvent = Guid.NewGuid();
+                await using (var pendingEvidence = source.CreateCommand("""
+                    INSERT INTO kiosk_ops.mqtt_inbox(event_id,kiosk_id,cmd_id,event,payload_hash,occurred_at)
+                    VALUES(@event,@kiosk,@cmd,'OPENED',repeat('a',64),CURRENT_TIMESTAMP);
+                    """))
+                {
+                    pendingEvidence.Parameters.AddWithValue("event", pendingEvent); pendingEvidence.Parameters.AddWithValue("kiosk", kiosk);
+                    pendingEvidence.Parameters.AddWithValue("cmd", cmd); await pendingEvidence.ExecuteNonQueryAsync();
+                    var busy = await client.PostAsJsonAsync(pickupPath, pickup);
+                    Assert.Equal(HttpStatusCode.Conflict, busy.StatusCode);
+                    Assert.Equal("PICKUP_BUSY", (await busy.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+                }
+                await using (var drain = source.CreateCommand("UPDATE kiosk_ops.mqtt_inbox SET disposition='REJECTED',processed_at=CURRENT_TIMESTAMP WHERE event_id=@event"))
+                {
+                    drain.Parameters.AddWithValue("event", pendingEvent); await drain.ExecuteNonQueryAsync();
+                }
+                var renewalResponses = await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => client.PostAsJsonAsync(pickupPath, pickup)));
+                var renewed = new List<Guid>();
+                foreach (var response in renewalResponses)
+                {
+                    response.EnsureSuccessStatusCode();
+                    renewed.Add((await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("result").GetGuid());
+                }
+                var next = Assert.Single(renewed.Distinct());
+                Assert.NotEqual(cmd, next); cmd = next;
+            }
+            await using var renewalState = source.CreateCommand("""
+                SELECT (SELECT count(*) FROM kiosk_ops.unlock_tokens WHERE order_id=@order AND status IN ('ISSUED','SENT','ACKED')),
+                  (SELECT count(*) FROM payment.payments WHERE order_id=@order AND kind='REFUND'),
+                  (SELECT bool_and(t.expires_at<=s.hold_until) FROM kiosk_ops.unlock_tokens t JOIN kiosk_ops.slots s ON s.id=t.slot_id
+                    WHERE t.order_id=@order AND t.status='ISSUED')
+                """);
+            renewalState.Parameters.AddWithValue("order", pickup.p_order);
+            await using var renewalReader = await renewalState.ExecuteReaderAsync();
+            Assert.True(await renewalReader.ReadAsync()); Assert.Equal(1L, renewalReader.GetInt64(0));
+            Assert.Equal(0L, renewalReader.GetInt64(1)); Assert.True(renewalReader.GetBoolean(2));
+        }
         var deviceKey = RandomNumberGenerator.GetBytes(32);
         var keyRing = new FloraBot.Api.Modules.KioskOps.DeviceKeyRing(new Dictionary<string, byte[]> { [kiosk.ToString()] = deviceKey });
         var dispatcher = new FloraBot.Api.Infrastructure.DeviceCommandDispatcher(source,
@@ -306,6 +363,25 @@ public sealed class KioskPaymentTests(ApiFactory factory) : IClassFixture<ApiFac
                     (await device.PostAsJsonAsync($"/api/kiosks/{kiosk}/flows/device_event", new { p_cmd = cmd, p_event = "SENT" })).EnsureSuccessStatusCode();
                 var failures = await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => device.PostAsJsonAsync($"/api/kiosks/{kiosk}/flows/device_event", new { p_cmd = cmd, p_event = "FAILED" })));
                 foreach (var failure in failures) failure.EnsureSuccessStatusCode();
+            }
+            if (!reportFault)
+            {
+                var stillWaiting = await client.GetFromJsonAsync<CheckoutResponse>(path);
+                Assert.Equal("DISPENSING", stillWaiting!.Orders[0].Status);
+                await using var expireHold = source.CreateCommand("""
+                    UPDATE kiosk_ops.slots SET hold_until=CURRENT_TIMESTAMP-interval '1 second' WHERE hold_order_id=@order;
+                    SELECT flow.reset_clock(); SELECT flow.expire_pickups(); SELECT flow.expire_pickups();
+                    """);
+                expireHold.Parameters.AddWithValue("order", paid.Orders[0].Id);
+                var changes = scope.ServiceProvider.GetRequiredService<DotNetCore.CAP.ICapPublisher>();
+                await using var expiryConnection = await source.OpenConnectionAsync();
+                using var expiryOutbox = await expiryConnection.BeginTransactionAsync(changes);
+                var expiryTransaction = (NpgsqlTransaction)expiryOutbox.DbTransaction!;
+                var watermark = await TransactionChanges.WatermarkAsync(expiryConnection, expiryTransaction, CancellationToken.None);
+                expireHold.Connection=expiryConnection; expireHold.Transaction=expiryTransaction;
+                await expireHold.ExecuteNonQueryAsync();
+                await FloraBot.Api.Infrastructure.DomainChanges.PublishAsync(expiryConnection, expiryTransaction, changes, watermark, CancellationToken.None);
+                await expiryOutbox.CommitAsync();
             }
             var failedOrder = await client.GetFromJsonAsync<CheckoutResponse>(path);
             Assert.Equal("DISPENSE_FAILED", failedOrder!.Orders[0].Status);

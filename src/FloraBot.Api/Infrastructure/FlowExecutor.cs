@@ -142,7 +142,14 @@ public sealed class FlowExecutor(NpgsqlDataSource dataSource, IDataProtectionPro
         var device = name is "device_event" or "admin_close_door"
             ? await DeviceEvents.BeforeAsync(connection, transaction, args["p_cmd"].GetGuid(), ct) : null;
         var watermark = await Modules.Notify.TransactionChanges.WatermarkAsync(connection, transaction, ct);
-        var result = await CallAsync(connection, transaction, name, args, ct);
+        JsonElement? result;
+        try { result = await CallAsync(connection, transaction, name, args, ct); }
+        catch (PostgresException ex)
+        {
+            var rejection = Modules.Ordering.PickupRejection.FromDatabase(name, ex.SqlState, ex.MessageText);
+            if (rejection is null) throw;
+            return rejection; // Disposing the transaction rolls back the rejected command.
+        }
         if (verifiedEvidence is not null)
             await PrivateEvidence.SetFlowMetadataAsync(connection, transaction, verifiedEvidence, ct);
         if (verifiedPhoto is not null)
