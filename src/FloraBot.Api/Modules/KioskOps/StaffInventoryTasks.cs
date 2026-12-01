@@ -10,7 +10,8 @@ internal sealed record AssignInventoryTask(Guid Id, Guid AssigneeId, Guid KioskI
 internal sealed record StaffInventoryOperation(string Operation, string? Reason);
 internal sealed record StaffInventoryScope(Guid KioskId, Guid SlotId, string SlotCode, Guid SellerId,
     string Action, Guid? ExpectedBouquetId, Guid? ProductId, string Instructions, string Status,
-    string? SessionStage, string? SessionSubstate);
+    string? SessionStage, string? SessionSubstate,
+    string? CurrentFlowerName, string? CurrentFlowerPhoto, string? TargetFlowerName, string? TargetFlowerPhoto);
 
 internal static class StaffInventoryTasks
 {
@@ -155,12 +156,26 @@ internal static class StaffInventoryTasks
         Guid taskId, Guid actorId, Guid sellerId, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand("""
-            SELECT t.kiosk_id,i.slot_id,s.slot_code,t.seller_id,i.action,i.expected_bouquet_id,i.product_id,t.instructions,t.status,ms.stage,ms.substate
+            SELECT t.kiosk_id,i.slot_id,s.slot_code,t.seller_id,i.action,i.expected_bouquet_id,i.product_id,t.instructions,t.status,ms.stage,ms.substate,
+                current_product.name,current_photo.file_url,target_product.name,target_photo.file_url
             FROM kiosk_ops.staff_tasks t
             JOIN kiosk_ops.staff_inventory_tasks i ON i.task_id=t.id
             JOIN kiosk_ops.slots s ON s.id=i.slot_id AND s.kiosk_id=t.kiosk_id AND s.current_seller_id=t.seller_id
             JOIN identity.users u ON u.id=t.assignee_id AND u.seller_id=t.seller_id
             LEFT JOIN kiosk_ops.slot_maintenance_sessions ms ON ms.id=t.id AND ms.actor_id=u.id
+            LEFT JOIN kiosk_ops.bouquets bouquet ON bouquet.id=i.expected_bouquet_id AND bouquet.seller_id=t.seller_id
+            LEFT JOIN catalog.flower_products current_product ON current_product.id=bouquet.product_id AND current_product.seller_id=t.seller_id
+            LEFT JOIN catalog.flower_products target_product ON target_product.id=i.product_id AND target_product.seller_id=t.seller_id
+            LEFT JOIN LATERAL (
+                SELECT file_url FROM notify.attachments WHERE owner_service='catalog' AND owner_type='flower_product'
+                  AND owner_id=current_product.id AND phase='PRODUCT' AND NOT is_hidden
+                ORDER BY is_cover DESC,sort_order,created_at,id LIMIT 1
+            ) current_photo ON true
+            LEFT JOIN LATERAL (
+                SELECT file_url FROM notify.attachments WHERE owner_service='catalog' AND owner_type='flower_product'
+                  AND owner_id=target_product.id AND phase='PRODUCT' AND NOT is_hidden
+                ORDER BY is_cover DESC,sort_order,created_at,id LIMIT 1
+            ) target_photo ON true
             WHERE t.id=@task AND t.kind='DELIVERY' AND t.assignee_id=@actor AND t.seller_id=@seller
               AND u.role='SELLER_STAFF' AND u.status='ACTIVE'
               AND flow.quality_task_live(t.id)
@@ -174,7 +189,9 @@ internal static class StaffInventoryTasks
             ? new(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetGuid(3), reader.GetString(4),
                 reader.IsDBNull(5) ? null : reader.GetGuid(5), reader.IsDBNull(6) ? null : reader.GetGuid(6),
                 reader.GetString(7), reader.GetString(8), reader.IsDBNull(9) ? null : reader.GetString(9),
-                reader.IsDBNull(10) ? null : reader.GetString(10))
+                reader.IsDBNull(10) ? null : reader.GetString(10),
+                reader.IsDBNull(11) ? null : reader.GetString(11), reader.IsDBNull(12) ? null : reader.GetString(12),
+                reader.IsDBNull(13) ? null : reader.GetString(13), reader.IsDBNull(14) ? null : reader.GetString(14))
             : null;
     }
 
