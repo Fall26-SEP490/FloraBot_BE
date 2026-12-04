@@ -15,7 +15,9 @@ public sealed class BrokerRecoveryTests
     [Fact]
     public async Task DurableRequestSurvivesBrokerDisconnectAndServiceRestartWithoutDuplicateSend()
     {
-        await using var proxy = new BrokerFaultProxy(Environment.GetEnvironmentVariable("RABBITMQ_HOST") ?? "localhost", 55672);
+        await using var database = await RecoveryDatabase.CreateAsync();
+        var port = int.TryParse(Environment.GetEnvironmentVariable("RABBITMQ_PORT"), out var brokerPort) ? brokerPort : 55672;
+        await using var proxy = new BrokerFaultProxy(Environment.GetEnvironmentVariable("RABBITMQ_HOST") ?? "localhost", port);
         var keys = Path.Combine(Path.GetTempPath(), "florabot-communication-tests", Guid.NewGuid().ToString("N"));
         var exchange = "florabot.recovery." + Guid.NewGuid().ToString("N");
         using var firstBase = new CommunicationFactory();
@@ -27,9 +29,10 @@ public sealed class BrokerRecoveryTests
         await Stage(firstClient, warmup);
         await Wait(async () =>
         {
+            if (await State(data, warmup) == "ACCEPTED") return true;
             await publisher.PublishAsync(CommunicationEvents.Requested, Request(warmup));
-            return await State(data, warmup) == "ACCEPTED";
-        });
+            return false;
+        }, TimeSpan.FromSeconds(3));
         Assert.Equal(1, firstBase.Provider.Calls);
 
         var pending = Guid.NewGuid().ToString("N");
@@ -39,7 +42,7 @@ public sealed class BrokerRecoveryTests
         await using (var query = data.CreateCommand("SELECT count(*) FROM cap.published WHERE \"Content\" LIKE @id"))
         {
             query.Parameters.AddWithValue("id", "%" + pending + "%");
-            Assert.True((long)(await query.ExecuteScalarAsync())! > 0);
+            Assert.Equal(1L, await query.ExecuteScalarAsync());
         }
         Assert.Equal("PREPARED", await State(data, pending));
         await first.DisposeAsync();
@@ -63,6 +66,7 @@ public sealed class BrokerRecoveryTests
 
         WebApplicationFactory<CommunicationProgram> Create(CommunicationFactory source) => source.WithWebHostBuilder(builder =>
         {
+            builder.UseSetting("COMMUNICATION_DATABASE_URL", database.ConnectionString);
             builder.UseSetting("COMMUNICATION_BROKER_ENABLED", "true");
             builder.UseSetting("COMMUNICATION_API_URL", "http://core.test");
             builder.UseSetting("DATA_PROTECTION_KEYS_PATH", keys);
@@ -94,11 +98,39 @@ public sealed class BrokerRecoveryTests
         query.Parameters.AddWithValue("id", id);
         return await query.ExecuteScalarAsync() as string;
     }
-    private static async Task Wait(Func<Task<bool>> predicate)
+    private static async Task Wait(Func<Task<bool>> predicate, TimeSpan? pollInterval = null)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-        while (!await predicate()) await Task.Delay(300, deadline.Token);
+        while (!await predicate()) await Task.Delay(pollInterval ?? TimeSpan.FromMilliseconds(300), deadline.Token);
     }
+    private sealed class RecoveryDatabase(string adminConnection, string name, string connectionString) : IAsyncDisposable
+    {
+        public string ConnectionString { get; } = connectionString;
+
+        public static async Task<RecoveryDatabase> CreateAsync()
+        {
+            // A recovery test must not replay CAP messages from a different test's exchange.
+            var settings = new NpgsqlConnectionStringBuilder(CommunicationFactory.TestDatabaseConnectionString);
+            settings.Pooling = false;
+            var name = "florabot_cap_test_" + Guid.NewGuid().ToString("N");
+            await using var connection = new NpgsqlConnection(settings.ConnectionString);
+            await connection.OpenAsync();
+            await using var command = new NpgsqlCommand($"CREATE DATABASE {name}", connection);
+            await command.ExecuteNonQueryAsync();
+            var adminConnection = settings.ConnectionString;
+            settings.Database = name;
+            return new RecoveryDatabase(adminConnection, name, settings.ConnectionString);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await using var connection = new NpgsqlConnection(adminConnection);
+            await connection.OpenAsync();
+            await using var command = new NpgsqlCommand($"DROP DATABASE {name}", connection);
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
     private sealed class Eligible : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>

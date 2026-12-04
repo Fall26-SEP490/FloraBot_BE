@@ -41,9 +41,15 @@ public sealed class QueuedEmailTests
             Assert.DoesNotContain(message.Recipient, payload);
             Assert.DoesNotContain(message.Text, payload);
         }
+        // A fresh test database has no CAP tables until hosted-service initialization completes.
+        await WaitAsync(async () =>
+        {
+            await using var query = data.CreateCommand(
+                "SELECT to_regclass('cap.published') IS NOT NULL AND to_regclass('cap.received') IS NOT NULL");
+            return (bool)(await query.ExecuteScalarAsync())!;
+        });
         var publisher = factory.Services.GetRequiredService<ICapPublisher>();
-        await publisher.PublishAsync(CommunicationEvents.Requested, new QueuedEmailDelivery(id, "forged"));
-        // CAP's subscription startup is asynchronous; its durable queue must exist before the first request.
+        // Broker subscription setup is asynchronous even after the tables exist.
         await WaitAsync(async () =>
         {
             await using var query = data.CreateCommand("SELECT count(*) FROM cap.received WHERE \"Name\"=@name");

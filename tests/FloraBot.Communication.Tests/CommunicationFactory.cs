@@ -27,14 +27,16 @@ public sealed class FakeEmailProvider : ITransactionalEmailSender
 public sealed class CommunicationFactory : WebApplicationFactory<CommunicationProgram>
 {
     public const string Token = "communication-tests-only-token-at-least-32-characters";
+    internal static string TestDatabaseConnectionString =>
+        Environment.GetEnvironmentVariable("TEST_COMMUNICATION_DATABASE_URL")
+        ?? "Host=localhost;Port=55436;Database=florabot_communication_tests;Username=florabot;Password=local-florabot-only";
     public FakeEmailProvider Provider { get; } = new();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
         builder.UseSetting("COMMUNICATION_SERVICE_TOKEN", Token);
-        builder.UseSetting("COMMUNICATION_DATABASE_URL", Environment.GetEnvironmentVariable("TEST_COMMUNICATION_DATABASE_URL")
-            ?? "Host=localhost;Port=55436;Database=florabot_communication_tests;Username=florabot;Password=local-florabot-only");
+        builder.UseSetting("COMMUNICATION_DATABASE_URL", TestDatabaseConnectionString);
         builder.UseSetting("EMAIL_PROVIDER", "Brevo");
         builder.UseSetting("EMAIL_SENDER", "sender@example.test");
         builder.UseSetting("BREVO_API_KEY", "fake-provider-credential");
