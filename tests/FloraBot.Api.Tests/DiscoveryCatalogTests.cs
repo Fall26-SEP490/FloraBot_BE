@@ -22,8 +22,8 @@ public sealed class DiscoveryCatalogTests(ApiFactory factory) : IClassFixture<Ap
     private async Task SeedSellerAsync(Guid sellerId, Guid userId, string status = "ACTIVE", int packageDays = 30)
     {
         await using var pkgCmd = DataSource.CreateCommand(@"
-            INSERT INTO identity.subscription_packages (id, name, monthly_fee, max_slots, status)
-            VALUES('20000000-0000-0000-0000-000000000099', 'Large Catalog Test Package', 10000000, 100, 'ACTIVE')
+            INSERT INTO identity.subscription_packages (id, name, monthly_fee, annual_fee, billing_cycle, max_slots, status)
+            VALUES('20000000-0000-0000-0000-000000000099', 'Large Catalog Test Package', 0, 10000000, 'ANNUAL', 100, 'ACTIVE')
             ON CONFLICT (id) DO UPDATE SET max_slots = 100, status = 'ACTIVE';
         ");
         await pkgCmd.ExecuteNonQueryAsync();
@@ -99,14 +99,9 @@ public sealed class DiscoveryCatalogTests(ApiFactory factory) : IClassFixture<Ap
         await cmd.ExecuteNonQueryAsync();
     }
 
-    private async Task AssignKioskAsync(Guid kioskId, Guid sellerId)
-    {
-        await using var cmd = DataSource.CreateCommand(
-            "SELECT flow.assign_kiosk(@kiosk, @seller, '10000000-0000-0000-0000-000000000001')");
-        cmd.Parameters.AddWithValue("kiosk", kioskId);
-        cmd.Parameters.AddWithValue("seller", sellerId);
-        await cmd.ExecuteNonQueryAsync();
-    }
+    private Task AssignKioskAsync(Guid kioskId, Guid sellerId) =>
+        CurrentMainKioskFixture.AssignKioskWithLeaseAsync(
+            DataSource, kioskId, sellerId, Guid.Parse("20000000-0000-0000-0000-000000000099"));
 
     private async Task SeedProductAsync(Guid productId, Guid sellerId, string name, long price, string status = "ACTIVE")
     {
@@ -576,9 +571,12 @@ public sealed class DiscoveryCatalogTests(ApiFactory factory) : IClassFixture<Ap
             UPDATE identity.sellers
             SET status = 'ACTIVE', package_expires_at = CURRENT_DATE, package_expires_at_ts = NULL
             WHERE id = @seller;
+            UPDATE identity.subscriptions SET status='EXPIRED'
+            WHERE kiosk_id=@kiosk AND seller_id=@seller AND status='ACTIVE';
         "))
         {
             expirePkgCmd.Parameters.AddWithValue("seller", sellerId);
+            expirePkgCmd.Parameters.AddWithValue("kiosk", kioskId);
             await expirePkgCmd.ExecuteNonQueryAsync();
         }
 

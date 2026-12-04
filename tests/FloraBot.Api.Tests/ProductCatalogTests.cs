@@ -162,8 +162,13 @@ public sealed class ProductCatalogTests(ApiFactory factory) : IClassFixture<ApiF
             // POST with null description
             var postBody = new
             {
-                name = "Hoa Không Mô Tả", description = (string?)null, price = 200000,
-                tags = new[] { "TAG1" }, lengthCm = 15, widthCm = 15, heightCm = 20
+                name = "Hoa Không Mô Tả",
+                description = (string?)null,
+                price = 200000,
+                tags = new[] { "TAG1" },
+                lengthCm = 15,
+                widthCm = 15,
+                heightCm = 20
             };
             var postRes = await client.PostAsJsonAsync("/api/me/products", postBody);
             Assert.Equal(HttpStatusCode.Created, postRes.StatusCode);

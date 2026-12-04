@@ -284,7 +284,7 @@ public static class StaffTasks
         var items = new List<StaffTaskRow>();
         while (await reader.ReadAsync(ct)) items.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2), reader.GetInt32(3), reader.GetGuid(4), reader.GetString(5), reader.GetGuid(6), reader.GetString(7), reader.GetString(8),
             reader.IsDBNull(9) ? null : reader.GetGuid(9), reader.IsDBNull(10) ? null : reader.GetString(10), reader.IsDBNull(11) ? null : reader.GetGuid(11), reader.GetString(12), reader.IsDBNull(13) ? null : reader.GetString(13), reader.GetDateTime(14), reader.GetDateTime(15),
-            reader.GetString(16),reader.IsDBNull(17) ? null : reader.GetGuid(17)));
+            reader.GetString(16), reader.IsDBNull(17) ? null : reader.GetGuid(17)));
         await reader.DisposeAsync();
         var users = await StaffIdentityRead.Users(data, items.Select(x => x.AssigneeId).Distinct().ToArray(), ct);
         var shops = await StaffIdentityRead.Sellers(data, items.Where(x => x.SellerId.HasValue).Select(x => x.SellerId!.Value).Distinct().ToArray(), ct);

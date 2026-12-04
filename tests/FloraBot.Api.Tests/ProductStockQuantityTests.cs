@@ -238,9 +238,9 @@ public sealed class ProductStockQuantityTests(ApiFactory factory) : IClassFixtur
         await Sql(f, """
             INSERT INTO ordering.orders(id,order_code,checkout_id,customer_id,seller_id,kiosk_id,status,subtotal,total_amount,tracking_token)
             VALUES(@order,@order::text,@order,@customer,@seller,@kiosk,'PAID',350000,350000,@order::text);
-            INSERT INTO ordering.web_requests(id,customer_id,seller_id,product_id,kiosk_id,kind,instructions,pickup_at,pickup_before,state,order_id)
+            INSERT INTO ordering.web_requests(id,customer_id,seller_id,product_id,kiosk_id,kind,instructions,pickup_at,pickup_before,state,order_id,quoted_price,quoted_flower_price)
             VALUES(@request,@customer,@seller,@product,@kiosk,'CUSTOM','Quantity preorder',
-              public.app_now()+interval '1 hour',public.app_now()+interval '2 hours','ORDERED',@order);
+              public.app_now()+interval '1 hour',public.app_now()+interval '2 hours','ORDERED',@order,350000,350000);
             INSERT INTO payment.payments(kind,purpose,checkout_id,gateway,idempotency_key,amount,status,paid_at)
             VALUES('CHARGE','ORDER_CHECKOUT',@order,'MANUAL',@order::text,350000,'SUCCEEDED',public.app_now());
             """);

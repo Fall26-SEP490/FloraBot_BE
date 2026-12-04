@@ -32,8 +32,8 @@ public sealed class PreorderPickupOtpTests(ApiFactory factory) : IClassFixture<A
             VALUES(@product,@seller,'OTP flower',350000,48,'ACTIVE',1);
             INSERT INTO ordering.orders(id,order_code,checkout_id,customer_id,seller_id,kiosk_id,status,subtotal,total_amount,tracking_token)
             VALUES(@order,@order::text,@order,@customer,@seller,@kiosk,'PAID',350000,350000,@order::text);
-            INSERT INTO ordering.web_requests(id,customer_id,seller_id,product_id,kiosk_id,kind,instructions,pickup_at,pickup_before,state,order_id)
-            VALUES(@request,@customer,@seller,@product,@kiosk,'CUSTOM','Test preorder',public.app_now()-interval '5 minutes',public.app_now()+interval '2 hours','ORDERED',@order);
+            INSERT INTO ordering.web_requests(id,customer_id,seller_id,product_id,kiosk_id,kind,instructions,pickup_at,pickup_before,state,order_id,quoted_price,quoted_flower_price)
+            VALUES(@request,@customer,@seller,@product,@kiosk,'CUSTOM','Test preorder',public.app_now()-interval '5 minutes',public.app_now()+interval '2 hours','ORDERED',@order,350000,350000);
             INSERT INTO payment.payments(kind,purpose,checkout_id,gateway,idempotency_key,amount,status,paid_at)
             VALUES('CHARGE','ORDER_CHECKOUT',@order,'MANUAL',@order::text,350000,'SUCCEEDED',public.app_now());
             INSERT INTO kiosk_ops.bouquets(id,product_id,seller_id,qr_code,price_snapshot,status,stocked_at,sellable_until)
@@ -60,8 +60,8 @@ public sealed class PreorderPickupOtpTests(ApiFactory factory) : IClassFixture<A
     private async Task AssertFailure(int status, Func<Task> action) => Assert.Equal(status, (await Assert.ThrowsAsync<PickupOtpFailure>(action)).Status);
 
     [Theory]
-    [InlineData(10)]
-    [InlineData(30)]
+    [InlineData(65)]
+    [InlineData(90)]
     public async Task CustomerCanRequestAndSellerCanQuoteNearTermPickup(int minutes)
     {
         var f = await Setup();
@@ -73,6 +73,7 @@ public sealed class PreorderPickupOtpTests(ApiFactory factory) : IClassFixture<A
 
     [Theory]
     [InlineData("-1 minute")]
+    [InlineData("30 minutes")]
     [InlineData("31 days")]
     public async Task CustomerPickupStillRejectsPastOrBeyondMaximum(string offset)
     {

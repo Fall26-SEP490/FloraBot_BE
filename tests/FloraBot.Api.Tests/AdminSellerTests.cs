@@ -14,7 +14,7 @@ public sealed class AdminSellerTests(ApiFactory factory) : IClassFixture<ApiFact
         using var scope = factory.Services.CreateScope();
         var data = scope.ServiceProvider.GetRequiredService<NpgsqlDataSource>();
         var seller = Guid.NewGuid();
-        var package = Guid.Parse("20000000-0000-0000-0000-00000000000a");
+        var package = Guid.Parse(CurrentMainKioskFixture.DefaultPackageId);
         await using var setup = data.CreateCommand("INSERT INTO identity.sellers(id,shop_name,phone,status) VALUES(@id,'Approval test','0901234567','PENDING')");
         setup.Parameters.AddWithValue("id", seller);
         await setup.ExecuteNonQueryAsync();

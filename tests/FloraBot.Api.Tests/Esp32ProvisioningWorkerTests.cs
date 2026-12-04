@@ -209,11 +209,14 @@ public sealed class Esp32ProvisioningWorkerTests(ApiFactory factory) : IClassFix
         var fingerprint = await f.ProtectedFingerprint();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var oldFake = new FakeProvisioner { DuringEnsure = async ct =>
+        var oldFake = new FakeProvisioner
+        {
+            DuringEnsure = async ct =>
         {
             entered.TrySetResult();
             await release.Task.WaitAsync(ct);
-        } };
+        }
+        };
         var oldAttempt = Worker(f.Store, oldFake, EmptyRing()).RunOnceAsync(default);
         var replacement = new FakeProvisioner();
         DateTimeOffset? readyAt;

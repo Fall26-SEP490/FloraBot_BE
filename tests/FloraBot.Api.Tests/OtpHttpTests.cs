@@ -29,14 +29,24 @@ public sealed class OtpHttpTests(ApiFactory factory) : IClassFixture<ApiFactory>
         var id = Guid.NewGuid();
         var phone = "09" + RandomNumberGenerator.GetInt32(10000000, 99999999);
         const string seller = "20000000-0000-0000-0000-000000000001";
-        const string kioskId = "40000000-0000-0000-0000-000000000001";
-        const string path = "/api/kiosks/" + kioskId;
+        var kioskId = Guid.NewGuid();
+        var key = "otp-test-" + kioskId;
+        var path = "/api/kiosks/" + kioskId;
+        await using var kiosk = data.CreateCommand("""
+            INSERT INTO kiosk_ops.kiosks (id,code,name,region,hardware_id,mqtt_client_id,status,api_key_hash,last_heartbeat_at)
+            VALUES (@id,@id::text,'OTP access fixture','HCM',@id::text,@id::text,'ONLINE',@hash,public.app_now());
+            INSERT INTO kiosk_ops.slots (kiosk_id,slot_code,relay_channel,zone) VALUES (@id,'A01',0,'WALK_IN');
+            """);
+        kiosk.Parameters.AddWithValue("id", kioskId);
+        kiosk.Parameters.AddWithValue("hash", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))).ToLowerInvariant());
+        await kiosk.ExecuteNonQueryAsync();
+        await CurrentMainKioskFixture.AssignKioskWithLeaseAsync(data, kioskId, Guid.Parse(seller));
         await using var setup = data.CreateCommand("INSERT INTO identity.users(id,phone,full_name,password_hash,role,status,seller_id) VALUES(@id,@phone,'OTP identity test','!unprovisioned',@role,@status,CASE WHEN @role IN ('SELLER', 'SELLER_STAFF') THEN @seller ELSE NULL END)");
         setup.Parameters.AddWithValue("id", id); setup.Parameters.AddWithValue("phone", phone);
         setup.Parameters.AddWithValue("role", role); setup.Parameters.AddWithValue("status", status);
         setup.Parameters.AddWithValue("seller", Guid.Parse(seller)); await setup.ExecuteNonQueryAsync();
-        var code = await otp.IssueAsync(Guid.Parse(kioskId), phone);
-        using var device = factory.CreateClient(); device.DefaultRequestHeaders.Add("X-Kiosk-Key", "demo-key-q1");
+        var code = await otp.IssueAsync(kioskId, phone);
+        using var device = factory.CreateClient(); device.DefaultRequestHeaders.Add("X-Kiosk-Key", key);
         var response = await device.PostAsJsonAsync(path + "/otp/verify", new { phone = "+84" + phone[1..], code });
         if (!allowed) { Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode); return; }
         response.EnsureSuccessStatusCode();

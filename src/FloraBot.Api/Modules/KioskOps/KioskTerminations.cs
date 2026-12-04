@@ -416,7 +416,8 @@ public static class KioskTerminations
             if (input.AssigneeId == Guid.Empty || string.IsNullOrWhiteSpace(input.Instructions) ||
                 input.Instructions.Trim().Length is < 10 or > 2000 ||
                 input.Instructions.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t')))
-                return Results.ValidationProblem(new Dictionary<string, string[]> {
+                return Results.ValidationProblem(new Dictionary<string, string[]>
+                {
                     ["assigneeId"] = input.AssigneeId == Guid.Empty ? ["Cần chọn kỹ thuật viên."] : [],
                     ["instructions"] = string.IsNullOrWhiteSpace(input.Instructions) || input.Instructions.Trim().Length is < 10 or > 2000
                         ? ["Hướng dẫn tháo dỡ từ 10 đến 2000 ký tự."] : ["Hướng dẫn không được chứa ký tự điều khiển không hợp lệ."]

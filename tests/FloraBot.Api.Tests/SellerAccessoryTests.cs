@@ -20,7 +20,7 @@ public sealed class SellerAccessoryTests(ApiFactory factory) : IClassFixture<Api
         var item = Guid.NewGuid(); var otherItem = Guid.NewGuid();
         await using var setup = data.CreateCommand("""
             INSERT INTO identity.sellers(id,shop_name,phone,status,package_id,package_expires_at)
-            SELECT id,'Accessory shop fixture','0901112233','ACTIVE','20000000-0000-0000-0000-00000000000a',CURRENT_DATE+30 FROM unnest(ARRAY[@seller,@otherSeller]::uuid[]) id;
+            SELECT id,'Accessory shop fixture','0901112233','ACTIVE','20000000-0000-0000-0000-00000000000d',CURRENT_DATE+30 FROM unnest(ARRAY[@seller,@otherSeller]::uuid[]) id;
             INSERT INTO identity.users(id,email,password_hash,full_name,role,seller_id)
             VALUES(@user,@user::text||'@example.invalid','!unprovisioned','Accessory seller','SELLER',@seller);
             INSERT INTO identity.users(id,email,password_hash,full_name,role,status)
@@ -31,15 +31,21 @@ public sealed class SellerAccessoryTests(ApiFactory factory) : IClassFixture<Api
             INSERT INTO kiosk_ops.slots(id,kiosk_id,slot_code,relay_channel)
             VALUES(@slot,@kiosk,'A01',0),
                   (@otherSlot,@otherKiosk,'A01',0);
-            SELECT flow.assign_kiosk(@kiosk,@seller,'10000000-0000-0000-0000-000000000001');
-            SELECT flow.assign_kiosk(@otherKiosk,@otherSeller,'10000000-0000-0000-0000-000000000001');
-            INSERT INTO kiosk_ops.accessories(id,seller_id,kiosk_id,name,price,stock_quantity,status)
-            VALUES(@item,@seller,@kiosk,'Ribbon fixture',25000,0,'INACTIVE'),
-                  (@otherItem,@otherSeller,@otherKiosk,'Other accessory',30000,11,'ACTIVE');
             """);
         foreach (var pair in new[] { ("seller", seller), ("otherSeller", otherSeller), ("user", user), ("customerUser", customerUser), ("kiosk", kiosk), ("otherKiosk", otherKiosk), ("slot", slot), ("otherSlot", otherSlot), ("item", item), ("otherItem", otherItem) })
             setup.Parameters.AddWithValue(pair.Item1, pair.Item2);
         await setup.ExecuteNonQueryAsync();
+        await CurrentMainKioskFixture.AssignKioskWithLeaseAsync(data, kiosk, seller);
+        await CurrentMainKioskFixture.AssignKioskWithLeaseAsync(data, otherKiosk, otherSeller);
+        await using var accessories = data.CreateCommand("""
+            INSERT INTO kiosk_ops.accessories(id,seller_id,kiosk_id,name,price,stock_quantity,status)
+            VALUES(@item,@seller,@kiosk,'Ribbon fixture',25000,0,'INACTIVE'),
+                  (@otherItem,@otherSeller,@otherKiosk,'Other accessory',30000,11,'ACTIVE');
+            """);
+        foreach (var (name, id) in new[] { ("item", item), ("seller", seller), ("kiosk", kiosk),
+            ("otherItem", otherItem), ("otherSeller", otherSeller), ("otherKiosk", otherKiosk) })
+            accessories.Parameters.AddWithValue(name, id);
+        await accessories.ExecuteNonQueryAsync();
 
         try
         {

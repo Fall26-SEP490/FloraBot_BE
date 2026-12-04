@@ -64,7 +64,7 @@ public static class Products
         if (request.Description is not null && request.Description.Length > 2000) return Results.BadRequest();
         if (request.Price <= 0) return Results.BadRequest();
         if (request.Quantity < 0) return Results.ValidationProblem(new Dictionary<string, string[]>
-            { ["quantity"] = ["Số lượng tồn tại shop phải là số nguyên không âm."] });
+        { ["quantity"] = ["Số lượng tồn tại shop phải là số nguyên không âm."] });
         if (!ValidDimensions(request.LengthCm, request.WidthCm, request.HeightCm)) return Results.BadRequest();
         if (request.Tags is null || request.Tags.Count > 20 || request.Tags.Any(t => t is null)) return Results.BadRequest();
         var trimmedTags = request.Tags.Select(t => t.Trim()).ToList();
@@ -110,7 +110,7 @@ public static class Products
         if (request.Description is not null && request.Description.Length > 2000) return Results.BadRequest();
         if (request.Price <= 0) return Results.BadRequest();
         if (request.Quantity < 0) return Results.ValidationProblem(new Dictionary<string, string[]>
-            { ["quantity"] = ["Số lượng tồn tại shop phải là số nguyên không âm."] });
+        { ["quantity"] = ["Số lượng tồn tại shop phải là số nguyên không âm."] });
         if (!ValidDimensions(request.LengthCm, request.WidthCm, request.HeightCm)) return Results.BadRequest();
         if (request.Tags is null || request.Tags.Count > 20 || request.Tags.Any(t => t is null)) return Results.BadRequest();
         var trimmedTags = request.Tags.Select(t => t.Trim()).ToList();

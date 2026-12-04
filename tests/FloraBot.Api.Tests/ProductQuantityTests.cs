@@ -64,8 +64,14 @@ public sealed class ProductQuantityTests(ApiFactory factory) : IClassFixture<Api
         // Anonymous bodies prove that the field is omitted from JSON, rather than sent as a default value.
         var response = await client.PostAsJsonAsync("/api/me/products", new
         {
-            kioskId = Guid.NewGuid(), name = "Legacy flower", description = (string?)null,
-            price = 125000L, tags = new[] { "ROSE" }, lengthCm = 15.25m, widthCm = 12m, heightCm = 30m
+            kioskId = Guid.NewGuid(),
+            name = "Legacy flower",
+            description = (string?)null,
+            price = 125000L,
+            tags = new[] { "ROSE" },
+            lengthCm = 15.25m,
+            widthCm = 12m,
+            heightCm = 30m
         });
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         var product = (await response.Content.ReadFromJsonAsync<ProductIdResponse>())!.Id;
@@ -76,8 +82,13 @@ public sealed class ProductQuantityTests(ApiFactory factory) : IClassFixture<Api
             new UpdateProductRequest("Legacy flower", null, 125000, ["ROSE"], 15.25m, 12m, 30m, Quantity: 17))).StatusCode);
         var update = await client.PutAsJsonAsync(Route(f, product), new
         {
-            name = "Legacy metadata edit", description = "New text", price = 150000L,
-            tags = new[] { "ROSE", "GIFT" }, lengthCm = 15.25m, widthCm = 12m, heightCm = 30m
+            name = "Legacy metadata edit",
+            description = "New text",
+            price = 150000L,
+            tags = new[] { "ROSE", "GIFT" },
+            lengthCm = 15.25m,
+            widthCm = 12m,
+            heightCm = 30m
         });
         Assert.Equal(HttpStatusCode.OK, update.StatusCode);
         var row = await Read(client, product);
@@ -139,8 +150,11 @@ public sealed class ProductQuantityTests(ApiFactory factory) : IClassFixture<Api
         var product = await Create(client, 9);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(Route(f, product), new
         {
-            name = "No dimensions edit", description = (string?)null,
-            price = 125000, tags = new[] { "ROSE" }, quantity = 3
+            name = "No dimensions edit",
+            description = (string?)null,
+            price = 125000,
+            tags = new[] { "ROSE" },
+            quantity = 3
         })).StatusCode);
         Assert.Equal(9, await StoredQuantity(product));
     }

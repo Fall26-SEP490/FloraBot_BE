@@ -59,8 +59,13 @@ public sealed class PayOsClientQrTests
             Assert.True(PayOsChecksum.Verify(signed, body.GetProperty("signature").GetString()!, Key));
             var data = JsonSerializer.SerializeToElement(new
             {
-                orderCode, amount = 10000, status = "PENDING", checkoutUrl = Url,
-                qrCode = QrPayload, bin = "970422", accountNumber = "113366668888"
+                orderCode,
+                amount = 10000,
+                status = "PENDING",
+                checkoutUrl = Url,
+                qrCode = QrPayload,
+                bin = "970422",
+                accountNumber = "113366668888"
             });
             return new(HttpStatusCode.OK) { Content = JsonContent.Create(Envelope(data)) };
         }

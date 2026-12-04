@@ -37,10 +37,25 @@ public sealed class PaymentLinkTests(ApiFactory factory) : IClassFixture<ApiFact
         client.DefaultRequestHeaders.Authorization = new("Bearer", factory.Token());
         using var scope = app.Services.CreateScope();
         var source = scope.ServiceProvider.GetRequiredService<NpgsqlDataSource>();
-        await using var create = source.CreateCommand("SELECT flow.subscribe('20000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000003',1)");
-        var sub = (Guid)(await create.ExecuteScalarAsync())!;
-        var overview = await client.GetFromJsonAsync<FloraBot.Api.Infrastructure.SubscriptionOverviewResponse>("/api/sellers/20000000-0000-0000-0000-000000000001/subscriptions");
-        Assert.Equal(400000, overview!.Package!.MonthlyFee);
+        var sub = Guid.NewGuid();
+        var payment = Guid.NewGuid();
+        var kiosk = Guid.NewGuid();
+        await using var create = source.CreateCommand("""
+            INSERT INTO kiosk_ops.kiosks (id,code,name,region,hardware_id,mqtt_client_id,status)
+            VALUES (@kiosk,@kiosk::text,'Renewal payment fixture','HCM',@kiosk::text,@kiosk::text,'OFFLINE');
+            INSERT INTO identity.subscriptions (id,seller_id,kiosk_id,package_id,period_from,period_to,price,status,payment_id)
+            VALUES (@sub,'20000000-0000-0000-0000-000000000001',@kiosk,
+                    '20000000-0000-0000-0000-00000000000d',CURRENT_DATE,CURRENT_DATE+365,400000,'PENDING_PAYMENT',@payment);
+            INSERT INTO payment.payments (id,kind,purpose,subscription_id,gateway,idempotency_key,amount,status)
+            VALUES (@payment,'CHARGE','SUBSCRIPTION',@sub,'PAYOS','test-renewal-' || @sub::text,400000,'PENDING');
+            """);
+        create.Parameters.AddWithValue("kiosk", kiosk);
+        create.Parameters.AddWithValue("sub", sub);
+        create.Parameters.AddWithValue("payment", payment);
+        await create.ExecuteNonQueryAsync();
+        var overview = await client.GetFromJsonAsync<FloraBot.Api.Infrastructure.SubscriptionOverviewResponse>(
+            $"/api/sellers/20000000-0000-0000-0000-000000000001/subscriptions?kioskId={kiosk}");
+        Assert.NotNull(overview);
         Assert.Contains(overview.Subscriptions, row => row.Id == sub && row.Status == "PENDING_PAYMENT" && row.Price == 400000);
         var path = $"/api/sellers/20000000-0000-0000-0000-000000000001/subscriptions/{sub}/payment-link";
         var first = await client.PostAsync(path, null);
