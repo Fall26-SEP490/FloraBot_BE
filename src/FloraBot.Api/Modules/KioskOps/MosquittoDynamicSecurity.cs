@@ -62,8 +62,11 @@ public sealed class MosquittoDynamicSecurity(IConfiguration configuration) : IMq
             {
                 await CreateAsync(client, new Dictionary<string, object?>
                 {
-                    ["command"] = "createRole", ["rolename"] = roleName, ["textdescription"] = marker,
-                    ["allowwildcardsubs"] = false, ["acls"] = expectedAcls
+                    ["command"] = "createRole",
+                    ["rolename"] = roleName,
+                    ["textdescription"] = marker,
+                    ["allowwildcardsubs"] = false,
+                    ["acls"] = expectedAcls
                 }, "Role already exists", ct);
                 existingRole = await GetAsync(client, "getRole", "rolename", roleName, "role", "Role not found", ct);
                 if (!existingRole.HasValue) throw new Esp32ProvisioningException(Unavailable);
@@ -74,8 +77,11 @@ public sealed class MosquittoDynamicSecurity(IConfiguration configuration) : IMq
             {
                 await CreateAsync(client, new Dictionary<string, object?>
                 {
-                    ["command"] = "createClient", ["username"] = hardwareId, ["password"] = mqttPassword,
-                    ["textdescription"] = marker, ["groups"] = Array.Empty<object>(),
+                    ["command"] = "createClient",
+                    ["username"] = hardwareId,
+                    ["password"] = mqttPassword,
+                    ["textdescription"] = marker,
+                    ["groups"] = Array.Empty<object>(),
                     ["roles"] = new[] { new { rolename = roleName, priority = 0 } }
                     // Deliberately no clientid binding: a unique verification client must not kick
                     // an already connected board during a retry. Username and exact ACLs isolate it.
@@ -122,7 +128,7 @@ public sealed class MosquittoDynamicSecurity(IConfiguration configuration) : IMq
                 if (!existing.Value.TryGetProperty("disabled", out var disabled) || disabled.ValueKind != JsonValueKind.True)
                 {
                     var result = await CommandAsync(client, new Dictionary<string, object?>
-                        { ["command"] = "disableClient", ["username"] = hardwareId }, ct);
+                    { ["command"] = "disableClient", ["username"] = hardwareId }, ct);
                     var error = Error(result);
                     if (error is not null && error != "Client not found") throw new Esp32ProvisioningException(Unavailable);
                     var verified = await GetAsync(client, "getClient", "username", hardwareId, "client", "Client not found", ct);

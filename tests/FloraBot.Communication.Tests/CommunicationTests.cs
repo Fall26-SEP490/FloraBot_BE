@@ -24,7 +24,8 @@ public sealed class CommunicationTests(CommunicationFactory factory) : IClassFix
     private static EmailSettings RemoteSettings() => EmailSettings.Load(new ConfigurationBuilder()
         .AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["EMAIL_PROVIDER"] = "Communication", ["COMMUNICATION_SERVICE_URL"] = "http://localhost",
+            ["EMAIL_PROVIDER"] = "Communication",
+            ["COMMUNICATION_SERVICE_URL"] = "http://localhost",
             ["COMMUNICATION_SERVICE_TOKEN"] = CommunicationFactory.Token
         }).Build(), false);
 

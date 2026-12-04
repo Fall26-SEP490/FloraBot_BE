@@ -134,7 +134,9 @@ public sealed class Esp32AutoProvisioningBrokerTests
         const string foreignMarker = "Owned-by-another-synthetic-system";
         Success(await fixture.Control(new()
         {
-            ["command"] = "createClient", ["username"] = hardware, ["password"] = password,
+            ["command"] = "createClient",
+            ["username"] = hardware,
+            ["password"] = password,
             ["textdescription"] = foreignMarker
         }));
 
@@ -163,7 +165,9 @@ public sealed class Esp32AutoProvisioningBrokerTests
         const string foreignMarker = "Another-synthetic-role-owner";
         Success(await fixture.Control(new()
         {
-            ["command"] = "createRole", ["rolename"] = role, ["textdescription"] = foreignMarker
+            ["command"] = "createRole",
+            ["rolename"] = role,
+            ["textdescription"] = foreignMarker
         }));
         var conflict = await Assert.ThrowsAsync<Esp32ProvisioningException>(() => new MosquittoDynamicSecurity(fixture.Configuration())
             .EnsureAsync(kiosk, hardware, Password(), CancellationToken.None));
@@ -272,7 +276,9 @@ public sealed class Esp32AutoProvisioningBrokerTests
 
         public IConfiguration Configuration(string? caFile = null) => new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["MQTT_HOST"] = Host, ["MQTT_PORT"] = Port.ToString(), ["MQTT_CA_FILE"] = caFile ?? CaFile,
+            ["MQTT_HOST"] = Host,
+            ["MQTT_PORT"] = Port.ToString(),
+            ["MQTT_CA_FILE"] = caFile ?? CaFile,
             ["MQTT_PROVISIONING_ADMIN_FILE"] = AdminCredentialsFile
         }).Build();
 

@@ -224,7 +224,8 @@ public sealed class QualityComplaintTests(ApiFactory factory) : IClassFixture<Ap
         var f = await Setup(member: true); using var seller = Client("SELLER", f.Actor, f.Seller); using var staff = Client("SELLER_STAFF", f.Staff, f.Seller); using var device = await Device(f);
         await Sql("UPDATE kiosk_ops.slots SET zone=@zone WHERE id=@slot", ("zone", zone), ("slot", f.Slot));
         if (zone == "PREORDER")
-            await Assert.ThrowsAsync<PostgresException>(async () => {
+            await Assert.ThrowsAsync<PostgresException>(async () =>
+            {
                 await Sql("SELECT flow.stock_bouquet(public.uuid_v7(),@product,@slot,@actor,'quality-direct-stock-rejected')",
                     ("product", f.Product), ("slot", f.Slot), ("actor", f.Actor));
             });

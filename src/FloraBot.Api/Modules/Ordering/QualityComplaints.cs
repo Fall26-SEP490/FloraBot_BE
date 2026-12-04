@@ -113,7 +113,8 @@ public static class QualityComplaints
         Guid.TryParse(http.User.FindFirstValue("kiosk_id"), out var kiosk) && kiosk == kioskId;
     private static IResult Problem(PostgresException ex) => ex.SqlState switch
     {
-        "42501" => Results.Forbid(), "P0002" => Results.NotFound(),
+        "42501" => Results.Forbid(),
+        "P0002" => Results.NotFound(),
         "22023" => Results.Problem(statusCode: 400, detail: ex.MessageText),
         _ => Results.Problem(statusCode: 409, detail: ex.SqlState == "40001" ? ex.MessageText : "Hồ sơ hoặc ô tủ đã thay đổi. Kiểm tra trạng thái trước khi tiếp tục.")
     };

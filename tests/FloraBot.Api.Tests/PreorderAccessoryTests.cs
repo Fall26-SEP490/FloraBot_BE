@@ -66,10 +66,19 @@ public sealed class PreorderAccessoryTests(ApiFactory factory) : IClassFixture<A
         var link = (await response.Content.ReadFromJsonAsync<PaymentLinkResponse>())!;
         Assert.Equal(140000, link.Amount);
         Assert.False(string.IsNullOrWhiteSpace(link.QrCode));
-        var callback = JsonSerializer.SerializeToElement(new { orderCode = link.OrderCode, amount = link.Amount,
-            reference = "preorder-accessory-" + request, code = "00", accountNumber = "1010099887766" });
-        await Success(await client.PostAsJsonAsync("/api/payments/webhook", new { data = callback,
-            signature = PayOsChecksum.Sign(callback, KioskPaymentTests.SellerGateway.ChecksumKey) }));
+        var callback = JsonSerializer.SerializeToElement(new
+        {
+            orderCode = link.OrderCode,
+            amount = link.Amount,
+            reference = "preorder-accessory-" + request,
+            code = "00",
+            accountNumber = "1010099887766"
+        });
+        await Success(await client.PostAsJsonAsync("/api/payments/webhook", new
+        {
+            data = callback,
+            signature = PayOsChecksum.Sign(callback, KioskPaymentTests.SellerGateway.ChecksumKey)
+        }));
         var row = await Row(f, request);
         Assert.Equal("PAID", row.OrderStatus);
         Assert.Equal(3, await Stock(f));

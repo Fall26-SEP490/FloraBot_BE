@@ -311,16 +311,30 @@ public sealed class FlowerChat(HttpClient client, IConfiguration config, NpgsqlD
             audience = seller ? "seller" : "customer",
             kiosks = kiosks.Select(k => new
             {
-                Code = LimitText(k.Code, 64), Name = LimitText(k.Name, 160),
-                ShopName = LimitText(k.ShopName, 160), Address = LimitText(k.Address, 300),
-                k.Status, k.PreorderAvailable, k.DistanceKm
+                Code = LimitText(k.Code, 64),
+                Name = LimitText(k.Name, 160),
+                ShopName = LimitText(k.ShopName, 160),
+                Address = LimitText(k.Address, 300),
+                k.Status,
+                k.PreorderAvailable,
+                k.DistanceKm
             }),
-            candidates = candidates.Select(c => new { c.Id, c.Name,
+            candidates = candidates.Select(c => new
+            {
+                c.Id,
+                c.Name,
                 Description = c.Description[..Math.Min(600, c.Description.Length)],
-                c.Price, Tags = c.Tags.Where(t => t.Length <= 64).Take(20), c.Mode,
-                c.ProductRating, c.ProductReviews, c.ShopRating, c.ShopReviews,
-                ShopName = LimitText(c.ShopName, 160), KioskName = LimitText(c.KioskName, 160),
-                DistanceKm = c.DistanceKm is { } km ? Math.Round(km, 1) : (double?)null })
+                c.Price,
+                Tags = c.Tags.Where(t => t.Length <= 64).Take(20),
+                c.Mode,
+                c.ProductRating,
+                c.ProductReviews,
+                c.ShopRating,
+                c.ShopReviews,
+                ShopName = LimitText(c.ShopName, 160),
+                KioskName = LimitText(c.KioskName, 160),
+                DistanceKm = c.DistanceKm is { } km ? Math.Round(km, 1) : (double?)null
+            })
         });
         try
         {

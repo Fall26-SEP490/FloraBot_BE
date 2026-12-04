@@ -378,7 +378,7 @@ public sealed class KioskPaymentTests(ApiFactory factory) : IClassFixture<ApiFac
                 using var expiryOutbox = await expiryConnection.BeginTransactionAsync(changes);
                 var expiryTransaction = (NpgsqlTransaction)expiryOutbox.DbTransaction!;
                 var watermark = await TransactionChanges.WatermarkAsync(expiryConnection, expiryTransaction, CancellationToken.None);
-                expireHold.Connection=expiryConnection; expireHold.Transaction=expiryTransaction;
+                expireHold.Connection = expiryConnection; expireHold.Transaction = expiryTransaction;
                 await expireHold.ExecuteNonQueryAsync();
                 await FloraBot.Api.Infrastructure.DomainChanges.PublishAsync(expiryConnection, expiryTransaction, changes, watermark, CancellationToken.None);
                 await expiryOutbox.CommitAsync();
