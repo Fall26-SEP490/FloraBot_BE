@@ -250,6 +250,33 @@ public sealed partial class KioskTerminationIntegrationTests : IClassFixture<Kio
         return f;
     }
 
+    private async Task SubmitRemovalReportAsync(TestFixture fixture, Guid terminationId)
+    {
+        using var scope = _factory.Services.CreateScope();
+        var data = scope.ServiceProvider.GetRequiredService<NpgsqlDataSource>();
+        await using var connection = await data.OpenConnectionAsync();
+        await using var command = connection.CreateCommand();
+        var technicianId = Guid.CreateVersion7();
+        command.CommandText = """
+            INSERT INTO identity.users(id, email, password_hash, full_name, role, status)
+            VALUES(@technician, @email, '!hash', 'Test Technician', 'TECHNICIAN', 'ACTIVE');
+
+            INSERT INTO kiosk_ops.manager_kiosks(manager_id, kiosk_id)
+            VALUES(@manager, @kiosk);
+
+            SELECT flow.assign_kiosk_removal_task(@termination, @manager, @technician, @task, 'Dismantle and inspect the kiosk');
+            SELECT flow.transition_staff_task(@task, @technician, 1, 'IN_PROGRESS', 'Started dismantling the kiosk');
+            SELECT flow.transition_staff_task(@task, @technician, 2, 'SUBMITTED', 'Dismantled the kiosk and inspected the compartments');
+            """;
+        command.Parameters.AddWithValue("technician", technicianId);
+        command.Parameters.AddWithValue("email", $"{technicianId:N}@test.local");
+        command.Parameters.AddWithValue("manager", fixture.ManagerUserId);
+        command.Parameters.AddWithValue("kiosk", fixture.KioskId);
+        command.Parameters.AddWithValue("termination", terminationId);
+        command.Parameters.AddWithValue("task", Guid.CreateVersion7());
+        await command.ExecuteNonQueryAsync();
+    }
+
     #region Role, Tenant, and Disabled Status Authorization Tests
 
     [Fact]
@@ -517,9 +544,11 @@ public sealed partial class KioskTerminationIntegrationTests : IClassFixture<Kio
         Assert.NotNull(created);
 
         AuthenticateAs("OPERATIONS_MANAGER", f.ManagerUserId);
-        await _client.PostAsJsonAsync(
+        var reviewResponse = await _client.PostAsJsonAsync(
             $"/api/operations/kiosk-termination-requests/{created.Id}/review",
             new ReviewKioskTerminationRequest("ACCEPT", "Approved for handover"));
+        reviewResponse.EnsureSuccessStatusCode();
+        await SubmitRemovalReportAsync(f, created.Id);
 
         // Simulate remaining live device command (unlock_token in ISSUED status)
         using var scope = _factory.Services.CreateScope();
@@ -589,9 +618,11 @@ public sealed partial class KioskTerminationIntegrationTests : IClassFixture<Kio
         Assert.NotNull(created);
 
         AuthenticateAs("OPERATIONS_MANAGER", f.ManagerUserId);
-        await _client.PostAsJsonAsync(
+        var reviewResponse = await _client.PostAsJsonAsync(
             $"/api/operations/kiosk-termination-requests/{created.Id}/review",
             new ReviewKioskTerminationRequest("ACCEPT", "Approved for handover"));
+        reviewResponse.EnsureSuccessStatusCode();
+        await SubmitRemovalReportAsync(f, created.Id);
 
         // Generate verified evidence ticket for exact manager and termination ID
         using var scope = _factory.Services.CreateScope();
@@ -640,9 +671,11 @@ public sealed partial class KioskTerminationIntegrationTests : IClassFixture<Kio
         Assert.NotNull(created);
 
         AuthenticateAs("OPERATIONS_MANAGER", f.ManagerUserId);
-        await _client.PostAsJsonAsync(
+        var reviewResponse = await _client.PostAsJsonAsync(
             $"/api/operations/kiosk-termination-requests/{created.Id}/review",
             new ReviewKioskTerminationRequest("ACCEPT", "Approved for handover"));
+        reviewResponse.EnsureSuccessStatusCode();
+        await SubmitRemovalReportAsync(f, created.Id);
 
         using var scope = _factory.Services.CreateScope();
         var tickets = scope.ServiceProvider.GetRequiredService<PrivateEvidence>();

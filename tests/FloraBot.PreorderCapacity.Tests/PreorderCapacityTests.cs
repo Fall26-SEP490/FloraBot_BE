@@ -308,8 +308,8 @@ public sealed class PreorderCapacityIntegrationTests : IClassFixture<PreorderCap
         var reqId = Guid.CreateVersion7();
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            INSERT INTO ordering.web_requests(id, customer_id, seller_id, product_id, kiosk_id, kind, instructions, pickup_at, pickup_before, quoted_price, quote_note, quote_expires_at, state, created_at, updated_at)
-            VALUES(@id, @customer, @seller, @product, @kiosk, 'CUSTOM', 'Please prepare nice bouquet', @pickup, @pickup + interval '2 hours', @price, 'Ready for you', public.app_now() + interval '24 hours', 'QUOTED', public.app_now(), public.app_now());
+            INSERT INTO ordering.web_requests(id, customer_id, seller_id, product_id, kiosk_id, kind, instructions, pickup_at, pickup_before, quoted_price, quoted_flower_price, quote_note, quote_expires_at, state, created_at, updated_at)
+            VALUES(@id, @customer, @seller, @product, @kiosk, 'CUSTOM', 'Please prepare nice bouquet', @pickup, @pickup + interval '2 hours', @price, @price, 'Ready for you', public.app_now() + interval '24 hours', 'QUOTED', public.app_now(), public.app_now());
             """;
         cmd.Parameters.AddWithValue("id", reqId);
         cmd.Parameters.AddWithValue("customer", f.CustomerUserId);
