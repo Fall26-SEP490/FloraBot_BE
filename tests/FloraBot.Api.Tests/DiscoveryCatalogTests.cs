@@ -22,9 +22,11 @@ public sealed class DiscoveryCatalogTests(ApiFactory factory) : IClassFixture<Ap
     private async Task SeedSellerAsync(Guid sellerId, Guid userId, string status = "ACTIVE", int packageDays = 30)
     {
         await using var pkgCmd = DataSource.CreateCommand(@"
-            INSERT INTO identity.subscription_packages (id, name, monthly_fee, max_slots, status)
-            VALUES('20000000-0000-0000-0000-000000000099', 'Large Catalog Test Package', 10000000, 100, 'ACTIVE')
-            ON CONFLICT (id) DO UPDATE SET max_slots = 100, status = 'ACTIVE';
+            INSERT INTO identity.subscription_packages
+                (id, name, monthly_fee, annual_fee, max_slots, walk_in_slots, preorder_slots, billing_cycle, status)
+            VALUES('20000000-0000-0000-0000-000000000099', 'Large Catalog Test Package', 0, 10000000,
+                   100, 50, 50, 'ANNUAL', 'ACTIVE')
+            ON CONFLICT (id) DO NOTHING;
         ");
         await pkgCmd.ExecuteNonQueryAsync();
 
