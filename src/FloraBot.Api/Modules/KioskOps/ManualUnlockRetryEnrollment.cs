@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using DotNetCore.CAP;
 using FloraBot.Api.Infrastructure;
+using FloraBot.Api.Modules.Identity;
 using FloraBot.Api.Modules.Notify;
 using Microsoft.AspNetCore.Mvc;
 using Npgsql;
@@ -42,16 +43,8 @@ public static class ManualUnlockRetryEnrollment
                 await using var timeoutCmd = new NpgsqlCommand("SET LOCAL lock_timeout = '5s'", connection, transaction);
                 await timeoutCmd.ExecuteNonQueryAsync(ct);
 
-                // Active admin recheck
-                await using (var adminCheck = new NpgsqlCommand("""
-                    SELECT 1 FROM identity.users WHERE id = @admin AND role = 'ADMIN' AND status = 'ACTIVE'
-                    FOR SHARE
-                    """, connection, transaction))
-                {
-                    adminCheck.Parameters.AddWithValue("admin", adminId);
-                    if (await adminCheck.ExecuteScalarAsync(ct) is null)
-                        return Results.Forbid();
-                }
+                if (!await UserAccessRead.IsActiveAdminAsync(connection, transaction, adminId, ct))
+                    return Results.Forbid();
 
                 // Kiosk SHARE
                 string kioskStatus;

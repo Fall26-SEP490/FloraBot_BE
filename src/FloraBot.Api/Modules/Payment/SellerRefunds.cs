@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text.Json;
+using FloraBot.Api.Modules.Identity;
 using FloraBot.Api.Modules.Notify;
 using FloraBot.Api.Modules.Ordering;
 using Microsoft.AspNetCore.Builder;
@@ -818,11 +819,7 @@ public static class SellerRefunds
 
             await using var conn = await data.OpenConnectionAsync(ct);
             if (!Guid.TryParse(http.User.FindFirstValue("sub"), out var actor)) return Results.Unauthorized();
-            await using (var active = new NpgsqlCommand("SELECT 1 FROM identity.users WHERE id=@actor AND role='ADMIN' AND status='ACTIVE'", conn))
-            {
-                active.Parameters.AddWithValue("actor", actor);
-                if (await active.ExecuteScalarAsync(ct) is null) return Results.Forbid();
-            }
+            if (!await UserAccessRead.IsActiveAdminAsync(conn, null, actor, ct)) return Results.Forbid();
             await using var cmd = new NpgsqlCommand("""
                 SELECT id,
                        refund_id,
@@ -889,11 +886,7 @@ public static class SellerRefunds
                 return Results.Problem(statusCode: 400, detail: "Lý do từ chối phải có 5–1000 ký tự.");
             await using var conn = await data.OpenConnectionAsync(ct);
             await using var tx = await conn.BeginTransactionAsync(ct);
-            await using (var active = new NpgsqlCommand("SELECT 1 FROM identity.users WHERE id=@actor AND role='ADMIN' AND status='ACTIVE' FOR SHARE", conn, tx))
-            {
-                active.Parameters.AddWithValue("actor", actor);
-                if (await active.ExecuteScalarAsync(ct) is null) return Results.Forbid();
-            }
+            if (!await UserAccessRead.IsActiveAdminAsync(conn, tx, actor, ct)) return Results.Forbid();
             await using (var refund = new NpgsqlCommand("""
                 SELECT 1 FROM payment.payments
                 WHERE id=@id AND kind='REFUND' AND status='PENDING' AND approved_by IS NOT NULL

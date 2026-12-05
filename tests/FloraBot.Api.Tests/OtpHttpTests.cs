@@ -29,14 +29,28 @@ public sealed class OtpHttpTests(ApiFactory factory) : IClassFixture<ApiFactory>
         var id = Guid.NewGuid();
         var phone = "09" + RandomNumberGenerator.GetInt32(10000000, 99999999);
         const string seller = "20000000-0000-0000-0000-000000000001";
-        const string kioskId = "40000000-0000-0000-0000-000000000001";
-        const string path = "/api/kiosks/" + kioskId;
-        await using var setup = data.CreateCommand("INSERT INTO identity.users(id,phone,full_name,password_hash,role,status,seller_id) VALUES(@id,@phone,'OTP identity test','!unprovisioned',@role,@status,CASE WHEN @role IN ('SELLER', 'SELLER_STAFF') THEN @seller ELSE NULL END)");
-        setup.Parameters.AddWithValue("id", id); setup.Parameters.AddWithValue("phone", phone);
-        setup.Parameters.AddWithValue("role", role); setup.Parameters.AddWithValue("status", status);
-        setup.Parameters.AddWithValue("seller", Guid.Parse(seller)); await setup.ExecuteNonQueryAsync();
-        var code = await otp.IssueAsync(Guid.Parse(kioskId), phone);
-        using var device = factory.CreateClient(); device.DefaultRequestHeaders.Add("X-Kiosk-Key", "demo-key-q1");
+        var kioskId = Guid.NewGuid();
+        var path = "/api/kiosks/" + kioskId;
+        var key = "otp-http-test-" + kioskId;
+        await using var setup = data.CreateCommand("""
+            INSERT INTO kiosk_ops.kiosks(id,code,name,address,region,hardware_id,mqtt_client_id,status,seller_id,api_key_hash)
+            VALUES(@kiosk,@kiosk::text,'OTP test kiosk','Test address','HCM',@kiosk::text,@kiosk::text,'ONLINE',
+                   @seller,encode(sha256(convert_to(@key,'UTF8')),'hex'));
+            INSERT INTO identity.users(id,phone,full_name,password_hash,role,status,seller_id)
+            VALUES(@id,@phone,'OTP identity test','!unprovisioned',@role,@status,
+                   CASE WHEN @role IN ('SELLER', 'SELLER_STAFF') THEN @seller ELSE NULL END);
+            """);
+        setup.Parameters.AddWithValue("id", id);
+        setup.Parameters.AddWithValue("phone", phone);
+        setup.Parameters.AddWithValue("role", role);
+        setup.Parameters.AddWithValue("status", status);
+        setup.Parameters.AddWithValue("seller", Guid.Parse(seller));
+        setup.Parameters.AddWithValue("kiosk", kioskId);
+        setup.Parameters.AddWithValue("key", key);
+        await setup.ExecuteNonQueryAsync();
+        var code = await otp.IssueAsync(kioskId, phone);
+        using var device = factory.CreateClient();
+        device.DefaultRequestHeaders.Add("X-Kiosk-Key", key);
         var response = await device.PostAsJsonAsync(path + "/otp/verify", new { phone = "+84" + phone[1..], code });
         if (!allowed) { Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode); return; }
         response.EnsureSuccessStatusCode();
@@ -48,7 +62,11 @@ public sealed class OtpHttpTests(ApiFactory factory) : IClassFixture<ApiFactory>
         Assert.InRange((jwt.ValidTo - DateTime.UtcNow).TotalSeconds, 590, 600);
         using var member = factory.CreateClient(); member.DefaultRequestHeaders.Authorization = new("Bearer", session.AccessToken);
         foreach (var suffix in new[] { "/customer/history", "/customer/points", "/catalog/items" })
-            Assert.Equal(HttpStatusCode.OK, (await member.GetAsync(path + suffix)).StatusCode);
+        {
+            using var result = await member.GetAsync(path + suffix);
+            Assert.True(result.StatusCode == HttpStatusCode.OK,
+                $"{suffix} returned {(int)result.StatusCode}, expected 200.");
+        }
         Assert.Equal(HttpStatusCode.Forbidden, (await member.GetAsync("/api/member/history")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await member.GetAsync("/api/auth/me")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await member.GetAsync("/api/admin/staff")).StatusCode);
