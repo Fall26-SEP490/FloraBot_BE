@@ -40,7 +40,7 @@ public sealed class QualityComplaintTests(ApiFactory factory) : IClassFixture<Ap
     private static async Task Success(HttpResponseMessage response) =>
         Assert.True(response.IsSuccessStatusCode, $"{(int)response.StatusCode}: {await response.Content.ReadAsStringAsync()}");
 
-    private async Task<Fixture> Setup(bool member = false)
+    private async Task<Fixture> Setup(bool member = false, string zone = "WALK_IN")
     {
         var seller = Guid.NewGuid(); var actor = Guid.NewGuid(); var staff = Guid.NewGuid(); var other = Guid.NewGuid();
         var kiosk = Guid.NewGuid(); var slot = Guid.NewGuid(); var product = Guid.NewGuid(); var bouquet = Guid.NewGuid();
@@ -56,7 +56,7 @@ public sealed class QualityComplaintTests(ApiFactory factory) : IClassFixture<Ap
             SELECT @customer,@customer::text||'@example.invalid','Quality customer','!unprovisioned','CUSTOMER','ACTIVE',100 WHERE @member;
             INSERT INTO kiosk_ops.kiosks(id,code,name,address,region,hardware_id,mqtt_client_id,status,last_heartbeat_at)
             VALUES(@kiosk,@kiosk::text,'Quality kiosk','Test address','HCM',@kiosk::text,@kiosk::text,'ONLINE',clock_timestamp());
-            INSERT INTO kiosk_ops.slots(id,kiosk_id,slot_code,relay_channel,zone) VALUES(@slot,@kiosk,'W01',0,'WALK_IN');
+            INSERT INTO kiosk_ops.slots(id,kiosk_id,slot_code,relay_channel,zone) VALUES(@slot,@kiosk,'W01',0,@zone);
             {CurrentMainKioskFixture.AssignKioskWithLeaseSql}
             INSERT INTO catalog.flower_products(id,seller_id,name,price,shelf_life_hours,status,quantity)
             VALUES(@product,@seller,'Quality roses',10000,48,'ACTIVE',2);
@@ -70,10 +70,11 @@ public sealed class QualityComplaintTests(ApiFactory factory) : IClassFixture<Ap
             INSERT INTO kiosk_ops.slot_sensor_capabilities(slot_id,kiosk_id,relay_channel,enabled,door_verified,presence_verified)
             VALUES(@slot,@kiosk,0,true,true,true);
             """, ("seller", seller), ("actor", actor), ("staff", staff), ("other", other), ("kiosk", kiosk),
-            ("slot", slot), ("product", product), ("bouquet", bouquet), ("order", order), ("item", item), ("member", member), ("customer", customer));
+            ("slot", slot), ("zone", zone), ("product", product), ("bouquet", bouquet), ("order", order), ("item", item), ("member", member), ("customer", customer));
         var tracking = (string)(await Sql("SELECT tracking_token FROM ordering.orders WHERE id=@order", ("order", order)))!;
         var photo = EvidenceFixture.Reference(factory.Services, "open_dispute", PrivateEvidence.ReceiptBinding(order, tracking));
         using var receipt = factory.CreateClient();
+        receipt.DefaultRequestHeaders.Add("X-Test-Client-IP", new IPAddress(order.ToByteArray()).ToString());
         var opened = await receipt.PostAsJsonAsync("/api/receipts/flows/open_dispute", new
         { p_order = order, p_tracking = tracking, p_reason = "Flowers were damaged after collection", p_photo = photo });
         await Success(opened);
@@ -168,15 +169,18 @@ public sealed class QualityComplaintTests(ApiFactory factory) : IClassFixture<Ap
     [InlineData("owner")]
     public async Task PreorderReplacementPlanRejectsUnavailableSlots(string blocker)
     {
-        var f = await Setup(); using var seller = Client("SELLER", f.Actor, f.Seller);
+        var f = await Setup(zone: "PREORDER"); using var seller = Client("SELLER", f.Actor, f.Seller);
         await Assign(seller, f);
-        await Sql("UPDATE kiosk_ops.slots SET zone='PREORDER' WHERE id=@slot", ("slot", f.Slot));
         if (blocker == "held")
-            await Sql("UPDATE kiosk_ops.slots SET hold_order_id=@order,hold_until=public.app_now()+interval '1 hour' WHERE id=@slot", ("order", f.Order), ("slot", f.Slot));
+            await Sql("""
+                UPDATE kiosk_ops.slots SET status='HELD',bouquet_id=(
+                    SELECT bouquet_id FROM ordering.order_items WHERE id=@item),
+                    hold_order_id=@order,hold_until=public.app_now()+interval '1 hour' WHERE id=@slot
+                """, ("item", f.Item), ("order", f.Order), ("slot", f.Slot));
         if (blocker == "sensor")
             await Sql("UPDATE kiosk_ops.slot_sensor_capabilities SET enabled=false WHERE slot_id=@slot", ("slot", f.Slot));
         if (blocker == "owner")
-            await Sql("UPDATE kiosk_ops.slots SET current_seller_id=NULL WHERE id=@slot", ("slot", f.Slot));
+            await Sql("UPDATE kiosk_ops.slots SET status='FREE',current_seller_id=NULL WHERE id=@slot", ("slot", f.Slot));
         var detail = await Read(seller, f);
         Assert.Equal(HttpStatusCode.Conflict, (await seller.PostAsJsonAsync($"/api/me/complaints/{f.Complaint}/replacement-plan",
             new QualityReplacementPlan(detail.Version, 1, f.Product, f.Slot))).StatusCode);
@@ -221,8 +225,7 @@ public sealed class QualityComplaintTests(ApiFactory factory) : IClassFixture<Ap
     [InlineData("PREORDER")]
     public async Task ReplacementUsesMonitoredLoadingAndReceiptScopedPickupWithoutASecondSale(string zone)
     {
-        var f = await Setup(member: true); using var seller = Client("SELLER", f.Actor, f.Seller); using var staff = Client("SELLER_STAFF", f.Staff, f.Seller); using var device = await Device(f);
-        await Sql("UPDATE kiosk_ops.slots SET zone=@zone WHERE id=@slot", ("zone", zone), ("slot", f.Slot));
+        var f = await Setup(member: true, zone: zone); using var seller = Client("SELLER", f.Actor, f.Seller); using var staff = Client("SELLER_STAFF", f.Staff, f.Seller); using var device = await Device(f);
         if (zone == "PREORDER")
             await Assert.ThrowsAsync<PostgresException>(async () =>
             {

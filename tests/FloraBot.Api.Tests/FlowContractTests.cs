@@ -79,9 +79,9 @@ public sealed class FlowContractTests(ApiFactory factory) : IClassFixture<ApiFac
     {
         // Explicit expected permissions: do not derive these from the generator's scope field.
         var expected = new Dictionary<string, string[]>();
-        Add(["ADMIN"], "approve_seller set_seller_status assign_slot admin_dispose_slot resolve_device_fault set_kiosk_status admin_close_door set_cfg resolve_dispute approve_withdrawal pay_withdrawal reject_withdrawal admin_refund create_refund approve_refund confirm_refund reconcile_gateway reconcile_daily attach");
-        Add(["ADMIN", "SELLER"], "set_seller_bank set_seller_tone subscribe set_product_status update_product_price add_product_photo restock_accessory release_slot stock_bouquet return_to_seller report_device_fault");
-        Add(["SELLER"], "request_withdrawal");
+        Add(["ADMIN"], "approve_seller set_seller_status assign_kiosk admin_dispose_slot resolve_device_fault set_kiosk_status admin_close_door set_cfg resolve_dispute approve_withdrawal pay_withdrawal reject_withdrawal admin_refund create_refund approve_refund confirm_refund reconcile_gateway reconcile_daily attach");
+        Add(["ADMIN", "SELLER"], "set_seller_bank set_seller_tone set_product_status update_product_price add_product_photo restock_accessory release_slot return_to_seller report_device_fault");
+        Add(["SELLER"], "request_withdrawal stock_bouquet");
         Add(["KIOSK"], "kiosk_heartbeat device_event");
         Add(["CUSTOMER"], "forget_customer");
         Add(["KIOSK", "CUSTOMER", "SELLER"], "kiosk_checkout request_pickup ai_suggest");

@@ -73,7 +73,7 @@ public sealed class KioskPaymentTests(ApiFactory factory) : IClassFixture<ApiFac
             VALUES(@user,@user::text || '@example.invalid','!unprovisioned','Test shop','SELLER',@seller);
             INSERT INTO identity.users(id,email,full_name,role) VALUES(@customer,@customer::text || '@example.invalid','Customer','CUSTOMER'),(@stranger,@stranger::text || '@example.invalid','Other customer','CUSTOMER');
             INSERT INTO catalog.flower_products(id,seller_id,name,price,shelf_life_hours,status,quantity)
-            VALUES(@product,@seller,'Test bouquet',350000,48,'ACTIVE',1);
+            VALUES(@product,@seller,'Test bouquet',350000,48,'ACTIVE',2);
             INSERT INTO kiosk_ops.kiosks(id,code,name,address,region,hardware_id,mqtt_client_id,status,api_key_hash,last_heartbeat_at)
             VALUES(@kiosk,@kiosk::text,'Test kiosk','Test address','HCM',@kiosk::text,@kiosk::text,'ONLINE',@hash,CURRENT_TIMESTAMP);
             INSERT INTO kiosk_ops.slots(id,kiosk_id,slot_code,relay_channel,zone) VALUES(@slot,@kiosk,'A01',0,'WALK_IN');
@@ -368,17 +368,18 @@ public sealed class KioskPaymentTests(ApiFactory factory) : IClassFixture<ApiFac
             {
                 var stillWaiting = await client.GetFromJsonAsync<CheckoutResponse>(path);
                 Assert.Equal("DISPENSING", stillWaiting!.Orders[0].Status);
-                await using var expireHold = source.CreateCommand("""
+                await using var expiryConnection = await source.OpenConnectionAsync();
+                await using var expireHold = expiryConnection.CreateCommand();
+                expireHold.CommandText = """
                     UPDATE kiosk_ops.slots SET hold_until=CURRENT_TIMESTAMP-interval '1 second' WHERE hold_order_id=@order;
                     SELECT flow.reset_clock(); SELECT flow.expire_pickups(); SELECT flow.expire_pickups();
-                    """);
+                    """;
                 expireHold.Parameters.AddWithValue("order", paid.Orders[0].Id);
                 var changes = scope.ServiceProvider.GetRequiredService<DotNetCore.CAP.ICapPublisher>();
-                await using var expiryConnection = await source.OpenConnectionAsync();
                 using var expiryOutbox = await expiryConnection.BeginTransactionAsync(changes);
                 var expiryTransaction = (NpgsqlTransaction)expiryOutbox.DbTransaction!;
                 var watermark = await TransactionChanges.WatermarkAsync(expiryConnection, expiryTransaction, CancellationToken.None);
-                expireHold.Connection = expiryConnection; expireHold.Transaction = expiryTransaction;
+                expireHold.Transaction = expiryTransaction;
                 await expireHold.ExecuteNonQueryAsync();
                 await FloraBot.Api.Infrastructure.DomainChanges.PublishAsync(expiryConnection, expiryTransaction, changes, watermark, CancellationToken.None);
                 await expiryOutbox.CommitAsync();
@@ -476,7 +477,7 @@ public sealed class KioskPaymentTests(ApiFactory factory) : IClassFixture<ApiFac
             var denied = await client.PostAsJsonAsync($"/api/kiosks/{kiosk}/flows/request_pickup", new { p_order = completed.Orders[0].Id, p_tracking = completed.Orders[0].TrackingToken });
             Assert.Equal(HttpStatusCode.Conflict, denied.StatusCode);
             await using var count = source.CreateCommand("SELECT count(*) FROM kiosk_ops.unlock_tokens WHERE order_id=@id");
-            count.Parameters.AddWithValue("id", completed.Orders[0].Id); Assert.Equal(2L, await count.ExecuteScalarAsync());
+            count.Parameters.AddWithValue("id", completed.Orders[0].Id); Assert.Equal(renewExpiredCommand ? 3L : 1L, await count.ExecuteScalarAsync());
         }
         var completedReceipt = (await (await receiptClient.PostAsJsonAsync("/api/receipts/lookup", new { receiptInput.orderId, trackingToken = " " + receiptInput.trackingToken.ToLowerInvariant() + " " })).Content.ReadFromJsonAsync<FloraBot.Api.Modules.Ordering.ReceiptResponse>())!;
         Assert.Equal("COMPLETED", completedReceipt.Status);

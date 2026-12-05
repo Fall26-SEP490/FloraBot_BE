@@ -189,7 +189,9 @@ public sealed class WebPreorderTests(ApiFactory factory) : IClassFixture<ApiFact
                 $"/api/me/preorders/{id}/loading-access", sellerPath + "/fulfill");
 
             // Receipt tracking token lookup must not bypass email OTP for preorders
-            Assert.Equal(HttpStatusCode.BadRequest, (await device.PostAsJsonAsync(pickupPath, new { p_order = row.OrderId, p_tracking = row.TrackingToken })).StatusCode);
+            var rejected = await device.PostAsJsonAsync(pickupPath, new { p_order = row.OrderId, p_tracking = row.TrackingToken });
+            Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+            Assert.Equal("PICKUP_PREORDER_OTP_REQUIRED", (await rejected.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("code").GetString());
             Assert.Equal(0L, await Sql("SELECT count(*) FROM kiosk_ops.unlock_tokens WHERE order_id=@id", ("id", row.OrderId!.Value)));
 
             // Request 8-digit pickup OTP via seller API
@@ -227,7 +229,9 @@ public sealed class WebPreorderTests(ApiFactory factory) : IClassFixture<ApiFact
             // Current main supports historical retry, read, cancellation, and refund only.
             // Physical delivery/pickup is not supported for legacy STOCK preorders because
             // receipt tracking lookup rejects web orders and OTP requires CUSTOM + PREORDER zone.
-            Assert.Equal(HttpStatusCode.BadRequest, (await device.PostAsJsonAsync(pickupPath, new { p_order = row.OrderId, p_tracking = row.TrackingToken })).StatusCode);
+            var rejected = await device.PostAsJsonAsync(pickupPath, new { p_order = row.OrderId, p_tracking = row.TrackingToken });
+            Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+            Assert.Equal("PICKUP_PREORDER_OTP_REQUIRED", (await rejected.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("code").GetString());
             Assert.Equal(0L, await Sql("SELECT count(*) FROM kiosk_ops.unlock_tokens WHERE order_id=@id", ("id", row.OrderId!.Value)));
         }
     }

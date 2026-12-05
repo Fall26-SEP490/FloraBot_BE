@@ -90,8 +90,13 @@ public sealed class AuthorizationTests(ApiFactory factory) : IClassFixture<ApiFa
             "/api/receipts/lookup", "/api/receipts/{orderId:guid}/evidence", "/api/receipts/flows/open_dispute", "/api/receipts/flows/submit_refund_info", "/api/sellers", "/api/payments/webhook",
             "/api/payments/channels/{versionId:guid}/webhook", "/api/kiosks/{kioskId:guid}/preorder-availability",
             "/api/kiosk-support/{kioskId:guid}", "/api/kiosk-support/{kioskId:guid}/device" };
+        allowed.UnionWith(CustomEndpointAccessTests.AnonymousRoutes);
+        // This internal service endpoint authenticates with its own service token.
+        allowed.Add("/internal/v1/communication/email-eligibility");
         var routes = factory.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>();
-        foreach (var route in routes.Where(r => r.Metadata.GetMetadata<IAllowAnonymous>() is not null)) Assert.Contains(route.RoutePattern.RawText!, allowed);
+        var unexpected = routes.Where(r => r.Metadata.GetMetadata<IAllowAnonymous>() is not null)
+            .Select(route => route.RoutePattern.RawText!).Except(allowed).Order().ToArray();
+        Assert.Empty(unexpected);
         foreach (var route in routes.Where(r => r.Metadata.GetMetadata<IAllowAnonymous>() is null)) Assert.NotEmpty(route.Metadata.GetOrderedMetadata<IAuthorizeData>());
     }
 }

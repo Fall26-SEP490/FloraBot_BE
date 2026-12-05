@@ -23,6 +23,7 @@ public sealed class CustomEndpointAccessTests(ApiFactory factory) : IClassFixtur
 
     // Expected permissions are independent of endpoint metadata and the flow generator.
     private static readonly Access[] Matrix = BuildMatrix();
+    internal static IEnumerable<string> AnonymousRoutes => Matrix.Where(entry => entry.Roles.Length == 0).Select(entry => entry.Template);
 
     [Fact]
     public async Task EveryCustomHttpEndpointHasExactlyTheExpectedPublicOrRoleAccess()
@@ -50,7 +51,9 @@ public sealed class CustomEndpointAccessTests(ApiFactory factory) : IClassFixtur
             var isPublic = endpoint.Metadata.GetMetadata<IAllowAnonymous>() is not null;
             Assert.True(isPublic == (expected.Roles.Length == 0), $"Public access changed: {expected.Key}");
             if (isPublic) continue;
-            var policy = await AuthorizationPolicy.CombineAsync(provider, endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>());
+            var policy = await AuthorizationPolicy.CombineAsync(provider,
+                endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>(),
+                endpoint.Metadata.GetOrderedMetadata<AuthorizationPolicy>());
             Assert.NotNull(policy);
             foreach (var role in new[] { "ADMIN", "STAFF", "SELLER", "CUSTOMER", "OPERATIONS_MANAGER", "TECHNICIAN", "SELLER_STAFF", "KIOSK", "SYSTEM", "ANONYMOUS" })
             {
@@ -239,7 +242,7 @@ public sealed class CustomEndpointAccessTests(ApiFactory factory) : IClassFixtur
         Add(["SELLER"], "POST", "/api/me/preorders/{requestId:guid}/pickup-otp");
         Add(["KIOSK"], "POST", "/api/kiosks/{kioskId:guid}/preorders/pickup-otp/open");
         Add(["KIOSK"], "GET", "/api/kiosks/{kioskId:guid}/preorders/pickup-otp/attempts/{attemptId:guid}");
-        Add([], "GET", "/api/shop/catalog");
+        Add([], "GET", "/api/shop/catalog", "/api/shop/sellers/{sellerId:guid}/reviews");
         Add([], "POST", "/api/shop/flower-chat");
         Add([], "GET", "/api/shop/products/{productId:guid}/reviews", "/api/shop/products/{productId:guid}/reviews/{reviewId:guid}/photo");
         Add(["CUSTOMER"], "GET", "/api/shop/products/{productId:guid}/review-eligibility");
@@ -299,6 +302,7 @@ public sealed class CustomEndpointAccessTests(ApiFactory factory) : IClassFixtur
         Add(["CUSTOMER"], "POST", "/api/member/preorders", "/api/member/preorders/{requestId:guid}/accept", "/api/member/preorders/{requestId:guid}/cancel", "/api/member/preorders/{requestId:guid}/payment-link");
         Add(["ADMIN", "SELLER"], "GET", "/api/sellers/{sellerId:guid}/preorders");
         Add(["ADMIN", "SELLER"], "POST", "/api/sellers/{sellerId:guid}/preorders/{requestId:guid}/quote", "/api/sellers/{sellerId:guid}/preorders/{requestId:guid}/cancel");
+        Add(["SELLER"], "POST", "/api/sellers/{sellerId:guid}/preorders/{requestId:guid}/chat/open");
         Add(["SELLER"], "POST", "/api/sellers/{sellerId:guid}/preorders/{requestId:guid}/assignment", "/api/sellers/{sellerId:guid}/preorders/{requestId:guid}/fulfill", "/api/me/preorders/{requestId:guid}/loading-access");
         Add(["ADMIN"], "GET", "/api/admin/preorders");
         Add(["ADMIN"], "GET", "/api/admin/sellers/{sellerId:guid}/orders", "/api/admin/sellers/{sellerId:guid}/orders/{orderId:guid}");

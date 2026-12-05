@@ -124,7 +124,7 @@ public sealed class SellerInventoryReadTests(ApiFactory factory) : IClassFixture
             UPDATE kiosk_ops.slots SET status='HELD',hold_order_id=@order,
               hold_until=public.app_now()+interval '10 minutes' WHERE id=@slot;
             SELECT flow.checkout_paid(@order,@order::text,true,350000);
-            UPDATE kiosk_ops.kiosks SET status='ONLINE' WHERE id=@kiosk;
+            UPDATE kiosk_ops.kiosks SET status='ONLINE',last_heartbeat_at=public.app_now() WHERE id=@kiosk;
             SELECT flow.request_pickup(@order,left(replace(@order::text,'-',''),8),@kiosk);
             """, order);
         if (state is "SENT" or "ACKED" or "OPENED")
@@ -187,7 +187,7 @@ public sealed class SellerInventoryReadTests(ApiFactory factory) : IClassFixture
         // Test-only simulated input to the actual SQL device transition function.
         // No broker/device command is sent by this test.
         await Execute(f, """
-            UPDATE kiosk_ops.kiosks SET status='ONLINE' WHERE id=@kiosk;
+            UPDATE kiosk_ops.kiosks SET status='ONLINE',last_heartbeat_at=public.app_now() WHERE id=@kiosk;
             SELECT flow.request_pickup(@order,left(replace(@order::text,'-',''),8),@kiosk);
             SELECT flow.device_event((SELECT cmd_id FROM kiosk_ops.unlock_tokens WHERE order_id=@order ORDER BY issued_at DESC LIMIT 1),'SENT');
             SELECT flow.device_event((SELECT cmd_id FROM kiosk_ops.unlock_tokens WHERE order_id=@order ORDER BY issued_at DESC LIMIT 1),'ACK');

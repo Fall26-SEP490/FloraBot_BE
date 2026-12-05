@@ -60,11 +60,22 @@ public sealed class JobTests : IAsyncLifetime
     [Fact]
     public async Task UnpaidSubscriptionExpiresUsingServerClock()
     {
-        await using var create = data.CreateCommand("SELECT flow.subscribe('20000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000003',1)");
-        var subscription = (Guid)(await create.ExecuteScalarAsync())!;
-        await using var age = data.CreateCommand("UPDATE identity.subscriptions SET created_at=CURRENT_TIMESTAMP-interval '7 days' WHERE id=@id");
-        age.Parameters.AddWithValue("id", subscription);
-        await age.ExecuteNonQueryAsync();
+        var subscription = Guid.NewGuid();
+        await using var create = data.CreateCommand("""
+            INSERT INTO kiosk_ops.kiosks(id,code,name,address,region,hardware_id,mqtt_client_id,status,seller_id)
+            VALUES(@kiosk,@kiosk::text,'Expired lease kiosk','Test address','HCM',@kiosk::text,@kiosk::text,'OFFLINE',
+                   '20000000-0000-0000-0000-000000000001');
+            INSERT INTO identity.subscriptions(id,seller_id,kiosk_id,package_id,period_from,period_to,price,status,payment_id,created_at)
+            VALUES(@id,'20000000-0000-0000-0000-000000000001',@kiosk,@package,CURRENT_DATE,CURRENT_DATE+365,
+                   400000,'PENDING_PAYMENT',@payment,CURRENT_TIMESTAMP-interval '7 days');
+            INSERT INTO payment.payments(id,kind,purpose,subscription_id,gateway,idempotency_key,amount,status)
+            VALUES(@payment,'CHARGE','SUBSCRIPTION',@id,'PAYOS',@id::text,400000,'PENDING');
+            """);
+        create.Parameters.AddWithValue("id", subscription);
+        create.Parameters.AddWithValue("package", Guid.Parse(CurrentMainKioskFixture.DefaultPackageId));
+        create.Parameters.AddWithValue("kiosk", Guid.NewGuid());
+        create.Parameters.AddWithValue("payment", Guid.NewGuid());
+        await create.ExecuteNonQueryAsync();
         var result = await runner.RunAsync("expire_pending_subscriptions", CancellationToken.None);
         Assert.True(result.Executed);
         Assert.True(result.Affected >= 1);

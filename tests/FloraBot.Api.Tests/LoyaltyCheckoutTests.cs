@@ -318,8 +318,8 @@ public sealed class LoyaltyCheckoutTests(ApiFactory factory) : IClassFixture<Api
 
         await using var setup = source.CreateCommand("""
             INSERT INTO identity.sellers(id, shop_name, phone, status, package_id, package_expires_at)
-            VALUES (@sellerA, 'Shop A', '0901111111', 'ACTIVE', '20000000-0000-0000-0000-00000000000a', CURRENT_DATE + 30),
-                   (@sellerB, 'Shop B', '0902222222', 'ACTIVE', '20000000-0000-0000-0000-00000000000a', CURRENT_DATE + 30);
+            VALUES (@sellerA, 'Shop A', '0901111111', 'ACTIVE', '20000000-0000-0000-0000-00000000000d', CURRENT_DATE + 30),
+                   (@sellerB, 'Shop B', '0902222222', 'ACTIVE', '20000000-0000-0000-0000-00000000000d', CURRENT_DATE + 30);
 
             INSERT INTO identity.users(id, email, full_name, role, status, loyalty_points)
             VALUES (@customer, @customer::text || '@example.invalid', 'Customer Active', 'CUSTOMER', 'ACTIVE', 999999),
@@ -337,8 +337,6 @@ public sealed class LoyaltyCheckoutTests(ApiFactory factory) : IClassFixture<Api
             VALUES (@slotA, @kioskA, 'A01', 0, 'WALK_IN'),
                    (@slotB, @kioskB, 'B01', 0, 'WALK_IN');
 
-            SELECT flow.assign_kiosk(@kioskA, @sellerA, '10000000-0000-0000-0000-000000000001');
-            SELECT flow.assign_kiosk(@kioskB, @sellerB, '10000000-0000-0000-0000-000000000001');
             """);
         setup.Parameters.AddWithValue("sellerA", sellerA);
         setup.Parameters.AddWithValue("sellerB", sellerB);
@@ -351,6 +349,8 @@ public sealed class LoyaltyCheckoutTests(ApiFactory factory) : IClassFixture<Api
         setup.Parameters.AddWithValue("slotA", slotA);
         setup.Parameters.AddWithValue("slotB", slotB);
         await setup.ExecuteNonQueryAsync();
+        await CurrentMainKioskFixture.AssignKioskWithLeaseAsync(source, kioskA, sellerA);
+        await CurrentMainKioskFixture.AssignKioskWithLeaseAsync(source, kioskB, sellerB);
 
         var member = new User { Id = customer, Role = "CUSTOMER", FullName = "Customer Active", Status = "ACTIVE" };
 

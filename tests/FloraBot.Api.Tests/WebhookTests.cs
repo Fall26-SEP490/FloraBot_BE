@@ -17,18 +17,26 @@ public sealed class WebhookTests(ApiFactory factory) : IClassFixture<ApiFactory>
         using var client = factory.CreateClient();
         using var scope = factory.Services.CreateScope();
         var source = scope.ServiceProvider.GetRequiredService<NpgsqlDataSource>();
-        var seller = Guid.NewGuid(); var user = Guid.NewGuid();
+        var seller = Guid.NewGuid();
+        var kiosk = Guid.NewGuid();
+        var subscription = Guid.NewGuid();
+        var payment = Guid.NewGuid();
         await using var setup = source.CreateCommand("""
-            INSERT INTO identity.sellers(id,shop_name,phone,status,package_id)
-            VALUES(@seller,'Webhook test','0901112233','APPROVED','20000000-0000-0000-0000-00000000000a');
-            INSERT INTO identity.users(id,email,password_hash,full_name,role,seller_id)
-            VALUES(@user,@user::text || '@example.invalid','!unprovisioned','Webhook test','SELLER',@seller);
+            INSERT INTO identity.sellers(id,shop_name,phone,status,package_id,package_expires_at)
+            VALUES(@seller,'Webhook test','0901112233','ACTIVE',@package,CURRENT_DATE+30);
+            INSERT INTO kiosk_ops.kiosks(id,code,name,address,region,hardware_id,mqtt_client_id,status,seller_id)
+            VALUES(@kiosk,@kiosk::text,'Webhook lease kiosk','Test address','HCM',@kiosk::text,@kiosk::text,'OFFLINE',@seller);
+            INSERT INTO identity.subscriptions(id,seller_id,kiosk_id,package_id,period_from,period_to,price,status,payment_id)
+            VALUES(@subscription,@seller,@kiosk,@package,CURRENT_DATE,CURRENT_DATE+365,400000,'PENDING_PAYMENT',@payment);
+            INSERT INTO payment.payments(id,kind,purpose,subscription_id,seller_id,gateway,idempotency_key,amount,status)
+            VALUES(@payment,'CHARGE','SUBSCRIPTION',@subscription,@seller,'PAYOS','webhook-test-' || @subscription::text,400000,'PENDING');
             """);
-        setup.Parameters.AddWithValue("seller", seller); setup.Parameters.AddWithValue("user", user);
+        setup.Parameters.AddWithValue("seller", seller);
+        setup.Parameters.AddWithValue("package", Guid.Parse(CurrentMainKioskFixture.DefaultPackageId));
+        setup.Parameters.AddWithValue("kiosk", kiosk);
+        setup.Parameters.AddWithValue("subscription", subscription);
+        setup.Parameters.AddWithValue("payment", payment);
         await setup.ExecuteNonQueryAsync();
-        await using var subscribe = source.CreateCommand("SELECT flow.subscribe(@seller,@user,1)");
-        subscribe.Parameters.AddWithValue("seller", seller); subscribe.Parameters.AddWithValue("user", user);
-        var subscription = (Guid)(await subscribe.ExecuteScalarAsync())!;
         await using var reserve = source.CreateCommand("SELECT flow.reserve_gateway_order(payment_id) FROM identity.subscriptions WHERE id=@id");
         reserve.Parameters.AddWithValue("id", subscription);
         var orderCode = (long)(await reserve.ExecuteScalarAsync())!;
