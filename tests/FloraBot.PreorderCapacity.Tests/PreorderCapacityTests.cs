@@ -892,7 +892,7 @@ public sealed class PreorderCapacityIntegrationTests : IClassFixture<PreorderCap
             Assert.Equal(DeviceReceipt.Stored, await inbox.ReceiveAsync(hardware, ack, ct));
         }, CancellationToken.None));
         Assert.True(await inbox.ProcessAsync(ack.EventId, CancellationToken.None));
-        var requestBody = new { slotId = slot, qrCode = $"QR-LOAD-{requestId:N}", loadingAccessId = access };
+        var requestBody = new { slotId = slot, loadingAccessId = access };
         using var empty = await loader.PostAsJsonAsync(fulfillPath, requestBody);
         Assert.Equal(HttpStatusCode.Conflict, empty.StatusCode);
         await Run("""
@@ -920,11 +920,24 @@ public sealed class PreorderCapacityIntegrationTests : IClassFixture<PreorderCap
         Assert.Equal(HttpStatusCode.Conflict, beforeExplicit.StatusCode);
         using var loaded = await loader.PostAsJsonAsync(fulfillPath, requestBody);
         Assert.True(loaded.IsSuccessStatusCode, await loaded.Content.ReadAsStringAsync());
+        var loadedBody = await loaded.Content.ReadAsStringAsync();
         using var replayLoad = await loader.PostAsJsonAsync(fulfillPath, requestBody);
-        Assert.Equal(await loaded.Content.ReadAsStringAsync(), await replayLoad.Content.ReadAsStringAsync());
-        using var changedQr = await loader.PostAsJsonAsync(fulfillPath,
+        Assert.Equal(HttpStatusCode.OK, replayLoad.StatusCode);
+        Assert.Equal(loadedBody, await replayLoad.Content.ReadAsStringAsync());
+        using var legacyReplay = await loader.PostAsJsonAsync(fulfillPath,
             new { slotId = slot, qrCode = $"DIFFERENT-{requestId:N}", loadingAccessId = access });
-        Assert.Equal(HttpStatusCode.Conflict, changedQr.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, legacyReplay.StatusCode);
+        Assert.Equal(loadedBody, await legacyReplay.Content.ReadAsStringAsync());
+        var bouquetId = JsonSerializer.Deserialize<JsonElement>(loadedBody)
+            .GetProperty(assignedStaff ? "bouquetId" : "result").GetGuid();
+        var storedCode = Assert.IsType<string>(await Run("""
+            SELECT bouquet.qr_code
+            FROM kiosk_ops.preorder_loading_sessions session
+            JOIN kiosk_ops.bouquets bouquet ON bouquet.id=session.completed_bouquet_id
+            WHERE session.challenge_id=@access AND bouquet.id=@bouquet
+              AND session.completed_qr=bouquet.qr_code
+            """, ("access", access), ("bouquet", bouquetId)));
+        Assert.Matches("^FB-[0-9a-f]{32}$", storedCode);
         using var pickupAllowed = await sellerClient.PostAsync(pickupPath, null);
         Assert.True(pickupAllowed.IsSuccessStatusCode, await pickupAllowed.Content.ReadAsStringAsync());
     }
