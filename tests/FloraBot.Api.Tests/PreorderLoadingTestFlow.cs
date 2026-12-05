@@ -44,7 +44,7 @@ internal static class PreorderLoadingTestFlow
         Assert.True(confirmed.GetProperty("expiresAt").GetDateTimeOffset() > DateTimeOffset.UtcNow);
         Assert.Equal(HttpStatusCode.NotFound, (await actor.PostAsJsonAsync(confirmPath, new { code })).StatusCode);
         Assert.Equal(1L, await Sql("SELECT count(*) FROM kiosk_ops.preorder_loading_sessions WHERE challenge_id=@access", ("access", accessId)));
-        var body = new { slotId = slot, qrCode = "loaded-preorder-" + request, loadingAccessId = accessId };
+        var body = new { slotId = slot, loadingAccessId = accessId };
         Assert.Equal(HttpStatusCode.Conflict, (await actor.PostAsJsonAsync(fulfillPath, body)).StatusCode);
         await Sql("""
             SELECT flow.device_event((SELECT command_id FROM kiosk_ops.preorder_loading_sessions WHERE challenge_id=@access),'SENT');
@@ -60,5 +60,13 @@ internal static class PreorderLoadingTestFlow
         var loaded = await actor.PostAsJsonAsync(fulfillPath, body);
         Assert.True(loaded.IsSuccessStatusCode, await loaded.Content.ReadAsStringAsync());
         Assert.True((await actor.PostAsJsonAsync(fulfillPath, body)).IsSuccessStatusCode);
+        var bouquet = await Sql("SELECT completed_bouquet_id FROM kiosk_ops.preorder_loading_sessions WHERE challenge_id=@access", ("access", accessId));
+        var codeBefore = Assert.IsType<string>(await Sql("SELECT qr_code FROM kiosk_ops.bouquets WHERE id=@bouquet", ("bouquet", bouquet!)));
+        Assert.Matches("^FB-[0-9a-f]{32}$", codeBefore);
+        // Old clients can still send a code, but retries must return the original bouquet.
+        Assert.True((await actor.PostAsJsonAsync(fulfillPath,
+            new { slotId = slot, loadingAccessId = accessId, qrCode = "legacy-client-code" })).IsSuccessStatusCode);
+        Assert.Equal(bouquet, await Sql("SELECT completed_bouquet_id FROM kiosk_ops.preorder_loading_sessions WHERE challenge_id=@access", ("access", accessId)));
+        Assert.Equal(codeBefore, await Sql("SELECT qr_code FROM kiosk_ops.bouquets WHERE id=@bouquet", ("bouquet", bouquet!)));
     }
 }
