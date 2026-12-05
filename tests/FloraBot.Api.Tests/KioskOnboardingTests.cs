@@ -1416,7 +1416,10 @@ public sealed class KioskOnboardingTests : IClassFixture<ApiFactory>
             INSERT INTO ordering.orders(id, order_code, checkout_id, customer_id, seller_id, kiosk_id, status, subtotal, total_amount, tracking_token)
             VALUES(@oid, flow.new_order_code(), @checkoutId, @bid, @sid, @kid, 'PAID', 50000, 50000, flow.new_tracking_token());
 
-            UPDATE ordering.web_requests SET order_id=@oid, state='ORDERED', pickup_at=public.app_now()+interval '1 hour', pickup_before=public.app_now()+interval '5 hours' WHERE id=@id;
+            UPDATE ordering.web_requests
+            SET order_id=@oid, state='ORDERED', quoted_price=50000, quoted_flower_price=50000,
+                pickup_at=public.app_now()+interval '1 hour', pickup_before=public.app_now()+interval '5 hours'
+            WHERE id=@id;
             """);
         createOrder.Parameters.AddWithValue("oid", fakeOrderId);
         createOrder.Parameters.AddWithValue("checkoutId", checkoutId);

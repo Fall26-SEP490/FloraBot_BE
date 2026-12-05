@@ -46,12 +46,34 @@ public sealed class PayoutApprovalTests(ApiFactory factory) : IClassFixture<ApiF
         var data = scope.ServiceProvider.GetRequiredService<NpgsqlDataSource>();
         var (seller, _, admin, payer) = await Setup(data);
         var accessory = Guid.NewGuid();
-        await using var stock = data.CreateCommand("INSERT INTO kiosk_ops.accessories(id,seller_id,kiosk_id,name,price,stock_quantity) VALUES(@id,@seller,'40000000-0000-0000-0000-000000000001',@name,100000,1)");
-        stock.Parameters.AddWithValue("id", accessory); stock.Parameters.AddWithValue("seller", seller); stock.Parameters.AddWithValue("name", accessory.ToString()); await stock.ExecuteNonQueryAsync();
-        await using var checkout = data.CreateCommand("SELECT flow.kiosk_checkout('40000000-0000-0000-0000-000000000001',NULL,NULL,jsonb_build_array(jsonb_build_object('id',@id::text,'qty',1)))");
+        var kiosk = Guid.NewGuid();
+        await using var stock = data.CreateCommand("""
+            INSERT INTO kiosk_ops.kiosks(id,code,name,address,region,hardware_id,mqtt_client_id,status)
+            VALUES(@kiosk,@kiosk::text,'Refund fixture kiosk','Test address','HCM',@kiosk::text,@kiosk::text,'ONLINE');
+            INSERT INTO kiosk_ops.slots(kiosk_id,slot_code,relay_channel,zone)
+            VALUES(@kiosk,'W01',0,'WALK_IN');
+            INSERT INTO kiosk_ops.accessories(id,seller_id,kiosk_id,name,price,stock_quantity)
+            VALUES(@id,@seller,@kiosk,@id::text,100000,1);
+            """ + "\n" + CurrentMainKioskFixture.AssignKioskWithLeaseSql);
+        stock.Parameters.AddWithValue("id", accessory);
+        stock.Parameters.AddWithValue("seller", seller);
+        stock.Parameters.AddWithValue("kiosk", kiosk);
+        await stock.ExecuteNonQueryAsync();
+        await using var checkout = data.CreateCommand(
+            "SELECT flow.kiosk_checkout(@kiosk,NULL,NULL,jsonb_build_array(jsonb_build_object('id',@id::text,'qty',1)))");
+        checkout.Parameters.AddWithValue("kiosk", kiosk);
         checkout.Parameters.AddWithValue("id", accessory);
         var checkoutId = (Guid)(await checkout.ExecuteScalarAsync())!;
-        await using var paid = data.CreateCommand("SELECT flow.checkout_paid(@id,@txn,true,100000)"); paid.Parameters.AddWithValue("id", checkoutId); paid.Parameters.AddWithValue("txn", "approval-test-" + checkoutId); await paid.ExecuteNonQueryAsync();
+
+        // The platform approval flow applies to historical platform-funded orders.
+        await using var paid = data.CreateCommand("""
+            UPDATE payment.payments SET funding_provenance='PLATFORM_LEGACY'
+            WHERE checkout_id=@id AND kind='CHARGE';
+            SELECT flow.checkout_paid(@id,@txn,true,100000);
+            """);
+        paid.Parameters.AddWithValue("id", checkoutId);
+        paid.Parameters.AddWithValue("txn", "approval-test-" + checkoutId);
+        await paid.ExecuteNonQueryAsync();
         await using var refund = data.CreateCommand("SELECT flow.create_refund(id,50000,'Test automatic refund',flow.sys_user()) FROM ordering.orders WHERE checkout_id=@id"); refund.Parameters.AddWithValue("id", checkoutId);
         var refundId = (Guid)(await refund.ExecuteScalarAsync())!;
         await using var bank = data.CreateCommand("SELECT flow.submit_refund_info(id,tracking_token,'Test Bank','encrypted-test','Test Customer') FROM ordering.orders WHERE checkout_id=@id"); bank.Parameters.AddWithValue("id", checkoutId); await bank.ExecuteNonQueryAsync();
