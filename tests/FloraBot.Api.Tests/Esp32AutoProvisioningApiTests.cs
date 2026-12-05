@@ -69,7 +69,7 @@ public sealed class Esp32AutoProvisioningApiTests(ApiFactory factory) : IClassFi
     }
 
     [Fact]
-    public async Task ConcurrentRetryPreservesCredentialsAndDeleteRequiresOwnedBrokerRevocation()
+    public async Task ConcurrentRetryPreservesCredentialsAndArchiveRequiresOwnedBrokerRevocation()
     {
         await using var f = await Seed();
         using var client = f.Client(f.Manager);
@@ -91,10 +91,12 @@ public sealed class Esp32AutoProvisioningApiTests(ApiFactory factory) : IClassFi
         await f.Scalar("DELETE FROM kiosk_ops.manager_kiosks WHERE kiosk_id=@kiosk");
         f.Broker.FailDisable = true;
         Assert.Equal(HttpStatusCode.Conflict, (await client.DeleteAsync($"/api/operations/kiosks/{f.Kiosk}")).StatusCode);
-        Assert.Equal(1L, await f.Scalar("SELECT count(*) FROM kiosk_ops.kiosks WHERE id=@kiosk"));
+        Assert.Equal("OFFLINE", await f.Scalar("SELECT status FROM kiosk_ops.kiosks WHERE id=@kiosk"));
         f.Broker.FailDisable = false;
         Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync($"/api/operations/kiosks/{f.Kiosk}")).StatusCode);
-        Assert.Equal(0L, await f.Scalar("SELECT count(*) FROM kiosk_ops.esp32_provisioning_jobs WHERE kiosk_id=@kiosk"));
+        Assert.Equal("DISABLED", await f.Scalar("SELECT status FROM kiosk_ops.kiosks WHERE id=@kiosk"));
+        Assert.Equal(1L, await f.Scalar("SELECT count(*) FROM kiosk_ops.esp32_provisioning_jobs WHERE kiosk_id=@kiosk"));
+        Assert.Equal(2, f.Broker.DisableCalls);
         Assert.DoesNotContain(f.Hardware, f.App.Services.GetRequiredService<DeviceKeyRing>().HardwareIds);
     }
 

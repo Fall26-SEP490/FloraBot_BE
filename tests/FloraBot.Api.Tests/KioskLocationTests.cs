@@ -97,10 +97,11 @@ public sealed class KioskLocationTests(ApiFactory factory) : IClassFixture<ApiFa
         }
 
         var updateRequestProps = typeof(UpdateKioskLocationRequest).GetProperties(BindingFlags.Public | BindingFlags.Instance);
-        Assert.Equal(3, updateRequestProps.Length);
+        Assert.Equal(4, updateRequestProps.Length);
         Assert.Contains(updateRequestProps, p => p.Name == "Address");
         Assert.Contains(updateRequestProps, p => p.Name == "Latitude");
         Assert.Contains(updateRequestProps, p => p.Name == "Longitude");
+        Assert.Contains(updateRequestProps, p => p.Name == "Reason");
     }
 
     // =========================================================================
@@ -131,7 +132,7 @@ public sealed class KioskLocationTests(ApiFactory factory) : IClassFixture<ApiFa
     {
         await using var cmd = DataSource.CreateCommand(@"
             INSERT INTO identity.sellers(id, shop_name, phone, status, package_id, package_expires_at)
-            VALUES(@sellerId, @name, @phone, 'ACTIVE', '20000000-0000-0000-0000-00000000000a', CURRENT_DATE + 30)
+            VALUES(@sellerId, @name, @phone, 'ACTIVE', '20000000-0000-0000-0000-00000000000d', CURRENT_DATE + 30)
             ON CONFLICT (id) DO UPDATE SET
                 status = 'ACTIVE',
                 package_expires_at = CURRENT_DATE + 30;
@@ -282,14 +283,14 @@ public sealed class KioskLocationTests(ApiFactory factory) : IClassFixture<ApiFa
         });
         Assert.Equal(HttpStatusCode.NotFound, res1.StatusCode);
 
-        // 2. Calling Seller B's route for Kiosk A (owned wholly by Seller A) -> 403 Forbidden
+        // 2. Calling Seller B's route for Kiosk A (owned wholly by Seller A) -> 404 Not Found
         var res2 = await client.PutAsJsonAsync($"/api/sellers/{sellerB}/kiosks/{kioskA}/location", new
         {
             address = "New Address",
             latitude = 10.78,
             longitude = 106.70
         });
-        Assert.Equal(HttpStatusCode.Forbidden, res2.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, res2.StatusCode);
     }
 
     [Fact]
@@ -317,23 +318,23 @@ public sealed class KioskLocationTests(ApiFactory factory) : IClassFixture<ApiFa
         using var client = factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new("Bearer", factory.Token("SELLER", userId: userA, sellerId: sellerA));
 
-        // PUT on shared kiosk -> 403 Forbidden
+        // Shared legacy allocation has no owning seller on the kiosk record.
         var resShared = await client.PutAsJsonAsync($"/api/sellers/{sellerA}/kiosks/{sharedKiosk}/location", new
         {
             address = "Updated Shared",
             latitude = 10.78,
             longitude = 106.70
         });
-        Assert.Equal(HttpStatusCode.Forbidden, resShared.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, resShared.StatusCode);
 
-        // PUT on partially unassigned kiosk -> 403 Forbidden
+        // Partially assigned kiosk has no owning seller on the kiosk record.
         var resPartial = await client.PutAsJsonAsync($"/api/sellers/{sellerA}/kiosks/{partialKiosk}/location", new
         {
             address = "Updated Partial",
             latitude = 10.78,
             longitude = 106.70
         });
-        Assert.Equal(HttpStatusCode.Forbidden, resPartial.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, resPartial.StatusCode);
     }
 
     [Fact]
@@ -356,18 +357,18 @@ public sealed class KioskLocationTests(ApiFactory factory) : IClassFixture<ApiFa
             latitude = 10.78,
             longitude = 106.70
         });
-        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, res.StatusCode);
     }
 
     [Fact]
-    public async Task WholeKioskOwnershipPutSucceedsReloadsAndEmitsAudit()
+    public async Task LocationRequestAppliesOnlyAfterAssignedManagerApproval()
     {
         var seller = Guid.NewGuid();
         var user = Guid.NewGuid();
         var kiosk = Guid.NewGuid();
 
         await SeedSellerAsync(seller, user);
-        // Offline kiosk is permitted to be edited if wholly assigned
+        // The seller can request a move for the offline kiosk it owns.
         await SeedKioskAsync(kiosk, $"K-OWN-{kiosk:N}", "Wholly Owned Kiosk", "Old Address", "HCM", "OFFLINE", null, null);
         await SeedSlotAsync(Guid.NewGuid(), kiosk, "S01", null, 0);
         await SeedSlotAsync(Guid.NewGuid(), kiosk, "S02", null, 1);
@@ -386,14 +387,40 @@ public sealed class KioskLocationTests(ApiFactory factory) : IClassFixture<ApiFa
             latitude = targetLat,
             longitude = targetLon
         });
-        Assert.Equal(HttpStatusCode.OK, putRes.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, putRes.StatusCode);
+        var request = Assert.IsType<KioskLocationChangeResponse>(
+            await putRes.Content.ReadFromJsonAsync<KioskLocationChangeResponse>());
+        Assert.Equal("REQUESTED", request.Status);
+        Assert.Equal(targetAddress, request.Address);
+        Assert.Equal(targetLat, request.Latitude);
+        Assert.Equal(targetLon, request.Longitude);
 
-        var dto = (await putRes.Content.ReadFromJsonAsync<SellerKioskDto>())!;
-        Assert.Equal(targetAddress, dto.Address);
-        Assert.Equal(targetLat, dto.Latitude);
-        Assert.Equal(targetLon, dto.Longitude);
-        Assert.True(dto.LocationComplete);
-        Assert.True(dto.CanEditLocation);
+        await using var address = DataSource.CreateCommand("SELECT address FROM kiosk_ops.kiosks WHERE id=@id");
+        address.Parameters.AddWithValue("id", kiosk);
+        Assert.Equal("Old Address", await address.ExecuteScalarAsync());
+
+        var manager = Guid.NewGuid();
+        await SeedUserAsync(manager, "OPERATIONS_MANAGER");
+        using var reviewer = factory.CreateClient();
+        reviewer.DefaultRequestHeaders.Authorization = new("Bearer",
+            factory.Token("OPERATIONS_MANAGER", userId: manager));
+        var reviewPath = $"/api/operations/kiosk-location-requests/{request.Id}/review";
+        var approval = new { decision = "APPROVED", note = "Verified kiosk location" };
+        using var unassigned = await reviewer.PostAsJsonAsync(reviewPath, approval);
+        Assert.Equal(HttpStatusCode.Forbidden, unassigned.StatusCode);
+
+        await using (var assignManager = DataSource.CreateCommand(
+            "INSERT INTO kiosk_ops.manager_kiosks(manager_id,kiosk_id) VALUES(@manager,@kiosk)"))
+        {
+            assignManager.Parameters.AddWithValue("manager", manager);
+            assignManager.Parameters.AddWithValue("kiosk", kiosk);
+            await assignManager.ExecuteNonQueryAsync();
+        }
+        using var approved = await reviewer.PostAsJsonAsync(reviewPath, approval);
+        approved.EnsureSuccessStatusCode();
+        var decision = await approved.Content.ReadFromJsonAsync<KioskLocationChangeResponse>();
+        Assert.Equal("APPROVED", decision!.Status);
+        Assert.Equal(manager, decision.ReviewedBy);
 
         // Verify database persistence
         await using (var checkCmd = DataSource.CreateCommand("SELECT address, latitude, longitude FROM kiosk_ops.kiosks WHERE id = @id"))
@@ -409,20 +436,20 @@ public sealed class KioskLocationTests(ApiFactory factory) : IClassFixture<ApiFa
         // Verify audit entry in notify.audit_logs
         await using (var auditCmd = DataSource.CreateCommand(@"
             SELECT count(*) FROM notify.audit_logs
-            WHERE action = 'KIOSK_LOCATION_UPDATED' AND entity_id = @id AND actor_id = @actorId"))
+            WHERE action = 'KIOSK_LOCATION_CHANGE_REVIEWED' AND entity_id = @id AND actor_id = @actorId"))
         {
-            auditCmd.Parameters.AddWithValue("id", kiosk);
-            auditCmd.Parameters.AddWithValue("actorId", user);
+            auditCmd.Parameters.AddWithValue("id", request.Id);
+            auditCmd.Parameters.AddWithValue("actorId", manager);
             var count = (long)(await auditCmd.ExecuteScalarAsync())!;
-            Assert.True(count >= 1L);
+            Assert.Equal(1L, count);
         }
 
-        // Verify GET /api/sellers/{sellerId}/kiosks includes this kiosk with canEditLocation = true
+        // The seller reads the approved location but cannot change it directly.
         var listRes = await client.GetAsync($"/api/sellers/{seller}/kiosks");
         Assert.Equal(HttpStatusCode.OK, listRes.StatusCode);
         var kiosks = (await listRes.Content.ReadFromJsonAsync<List<SellerKioskDto>>())!;
         var item = Assert.Single(kiosks, x => x.Id == kiosk);
-        Assert.True(item.CanEditLocation);
+        Assert.False(item.CanEditLocation);
         Assert.True(item.LocationComplete);
         Assert.Equal(targetLat, item.Latitude);
     }
@@ -470,9 +497,9 @@ public sealed class KioskLocationTests(ApiFactory factory) : IClassFixture<ApiFa
         // 6. VALID 0.0, 0.0 coordinates (Null Island) must be accepted
         var jsonZeroZero = new StringContent("{\"address\":\"Equator Station\",\"latitude\":0.0,\"longitude\":0.0}", Encoding.UTF8, "application/json");
         var res6 = await client.PutAsync($"/api/sellers/{seller}/kiosks/{kiosk}/location", jsonZeroZero);
-        Assert.Equal(HttpStatusCode.OK, res6.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, res6.StatusCode);
 
-        var dto = (await res6.Content.ReadFromJsonAsync<SellerKioskDto>())!;
+        var dto = (await res6.Content.ReadFromJsonAsync<KioskLocationChangeResponse>())!;
         Assert.Equal(0.0, dto.Latitude);
         Assert.Equal(0.0, dto.Longitude);
     }
@@ -556,7 +583,7 @@ public sealed class KioskLocationTests(ApiFactory factory) : IClassFixture<ApiFa
         Assert.Equal(HttpStatusCode.OK, sellerKiosksRes.StatusCode);
         var sellerKiosks = (await sellerKiosksRes.Content.ReadFromJsonAsync<List<SellerKioskDto>>())!;
         var sellerItem = Assert.Single(sellerKiosks, x => x.Id == kCompleteOnline);
-        Assert.True(sellerItem.CanEditLocation);
+        Assert.False(sellerItem.CanEditLocation);
         Assert.True(sellerItem.LocationComplete);
         Assert.Equal(originLat, sellerItem.Latitude);
         Assert.Equal(originLon, sellerItem.Longitude);
@@ -576,8 +603,8 @@ public sealed class KioskLocationTests(ApiFactory factory) : IClassFixture<ApiFa
         await SeedUserAsync(customer, "CUSTOMER");
 
         await using (var cmd = DataSource.CreateCommand(@"
-            INSERT INTO catalog.flower_products(id, seller_id, name, price, shelf_life_hours, status)
-            VALUES(@productId, @sellerId, 'Custom Preorder Rose', 300000, 48, 'ACTIVE')
+            INSERT INTO catalog.flower_products(id, seller_id, name, price, shelf_life_hours, status, quantity)
+            VALUES(@productId, @sellerId, 'Custom Preorder Rose', 300000, 48, 'ACTIVE', 2)
             ON CONFLICT (id) DO NOTHING;
         "))
         {
@@ -669,7 +696,7 @@ public sealed class KioskLocationTests(ApiFactory factory) : IClassFixture<ApiFa
         Assert.Equal(HttpStatusCode.OK, getKioskRes.StatusCode);
         var sellerKiosks = (await getKioskRes.Content.ReadFromJsonAsync<List<SellerKioskDto>>())!;
         var ownKiosk = Assert.Single(sellerKiosks, k => k.Id == kiosk);
-        Assert.True(ownKiosk.CanEditLocation);
+        Assert.False(ownKiosk.CanEditLocation);
 
         // A real assignment transaction has changed ownership, but not committed it yet.
         await using var connection = await DataSource.OpenConnectionAsync();
@@ -690,7 +717,7 @@ public sealed class KioskLocationTests(ApiFactory factory) : IClassFixture<ApiFa
             await tx.CommitAsync();
         }
         var response = await pendingPut.WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         await using var read = DataSource.CreateCommand("SELECT address FROM kiosk_ops.kiosks WHERE id=@id");
         read.Parameters.AddWithValue("id", kiosk);
         Assert.Equal("Original address", await read.ExecuteScalarAsync());
