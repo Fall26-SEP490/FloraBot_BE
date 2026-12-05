@@ -1,4 +1,5 @@
 using FloraBot.Api.Data;
+using FloraBot.Api.Modules.Identity;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Claims;
 using Npgsql;
@@ -50,7 +51,7 @@ public static class SellerAccessories
             if (actor == Guid.Empty) return Results.Unauthorized();
             await using var conn = await data.OpenConnectionAsync(ct);
             await using var tx = await conn.BeginTransactionAsync(ct);
-            if (!await ActiveSeller(conn, tx, actor, sellerId, ct)) return Results.Forbid();
+            if (!await UserAccessRead.IsActiveSellerForShareAsync(conn, tx, actor, sellerId, ct)) return Results.Forbid();
             if (input.KioskId is Guid kiosk && !await OwnsKiosk(conn, tx, sellerId, kiosk, ct)) return Results.NotFound();
             var id = Guid.CreateVersion7();
             try
@@ -89,18 +90,6 @@ public static class SellerAccessories
     private static bool Valid(string name, long price) => !string.IsNullOrWhiteSpace(name) && name.Trim().Length is >= 2 and <= 120 &&
         !name.Any(char.IsControl) && price > 0;
 
-    private static async Task<bool> ActiveSeller(NpgsqlConnection conn, NpgsqlTransaction tx, Guid actor, Guid seller, CancellationToken ct)
-    {
-        await using var cmd = new NpgsqlCommand("""
-            SELECT 1 FROM identity.users u JOIN identity.sellers s ON s.id=u.seller_id
-            WHERE u.id=@actor AND u.role='SELLER' AND u.status='ACTIVE'
-              AND s.id=@seller AND s.status='ACTIVE' FOR SHARE OF u,s
-            """, conn, tx);
-        cmd.Parameters.AddWithValue("actor", actor);
-        cmd.Parameters.AddWithValue("seller", seller);
-        return await cmd.ExecuteScalarAsync(ct) is not null;
-    }
-
     private static async Task<bool> OwnsKiosk(NpgsqlConnection conn, NpgsqlTransaction tx, Guid seller, Guid kiosk, CancellationToken ct)
     {
         await using var cmd = new NpgsqlCommand("""
@@ -123,7 +112,7 @@ public static class SellerAccessories
         if (actor == Guid.Empty) return Results.Unauthorized();
         await using var conn = await data.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
-        if (!await ActiveSeller(conn, tx, actor, sellerId, ct)) return Results.Forbid();
+        if (!await UserAccessRead.IsActiveSellerForShareAsync(conn, tx, actor, sellerId, ct)) return Results.Forbid();
         Guid? kioskId;
         await using (var lookup = new NpgsqlCommand("SELECT kiosk_id FROM kiosk_ops.accessories WHERE id=@id AND seller_id=@seller", conn, tx))
         {

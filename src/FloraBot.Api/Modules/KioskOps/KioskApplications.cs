@@ -172,10 +172,7 @@ public static partial class KioskApplications
     {
         var actor = Actor(http);
         if (application.CustomerId != actor) return false;
-        var identity = await db.Users.AsNoTracking()
-            .Where(x => x.Id == actor)
-            .Select(x => new { x.Role, x.Status, x.SellerId })
-            .SingleOrDefaultAsync(ct);
+        var identity = await UserAccessRead.ReadAccountScopeAsync(db, actor, ct);
         if (identity is null || identity.Status != "ACTIVE") return false;
 
         var tokenRole = http.User.FindFirstValue("role");

@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using FloraBot.Api.Modules.Identity;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -28,16 +29,8 @@ public static class KioskLocationChange
 
         await using var conn = await data.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
-        await using (var seller = new NpgsqlCommand("""
-            SELECT 1 FROM identity.users u JOIN identity.sellers s ON s.id=u.seller_id
-            WHERE u.id=@actor AND u.role='SELLER' AND u.status='ACTIVE'
-              AND s.id=@seller AND s.status='ACTIVE' FOR SHARE OF u,s
-            """, conn, tx))
-        {
-            seller.Parameters.AddWithValue("actor", actor);
-            seller.Parameters.AddWithValue("seller", sellerId);
-            if (await seller.ExecuteScalarAsync(ct) is null) return Results.Forbid();
-        }
+        if (!await UserAccessRead.IsActiveSellerForShareAsync(conn, tx, actor, sellerId, ct))
+            return Results.Forbid();
         await using (var kiosk = new NpgsqlCommand("SELECT 1 FROM kiosk_ops.kiosks WHERE id=@id AND seller_id=@seller AND status<>'DISABLED' FOR UPDATE", conn, tx))
         {
             kiosk.Parameters.AddWithValue("id", kioskId);
@@ -94,7 +87,7 @@ public static class KioskLocationChange
                 !Guid.TryParse(http.User.FindFirstValue("seller_id"), out var claim) || claim != sellerId)
                 return Results.Forbid();
             await using var conn = await data.OpenConnectionAsync(ct);
-            if (!await ActiveActor(conn, null, actor, "SELLER", ct))
+            if (!await UserAccessRead.HasActiveRoleForShareAsync(conn, null, actor, "SELLER", ct))
                 return Results.Forbid();
             var items = new List<KioskLocationChangeResponse>();
             await using var cmd = new NpgsqlCommand("""
@@ -118,7 +111,7 @@ public static class KioskLocationChange
             if (!Guid.TryParse(http.User.FindFirstValue("sub"), out var actor)) return Results.Unauthorized();
             if (status is not null && status is not ("REQUESTED" or "APPROVED" or "REJECTED")) return Results.BadRequest();
             await using var conn = await data.OpenConnectionAsync(ct);
-            if (!await ActiveActor(conn, null, actor, "OPERATIONS_MANAGER", ct)) return Results.Forbid();
+            if (!await UserAccessRead.HasActiveRoleForShareAsync(conn, null, actor, "OPERATIONS_MANAGER", ct)) return Results.Forbid();
             var items = new List<KioskLocationChangeResponse>();
             await using var cmd = new NpgsqlCommand("""
                 SELECT r.id,r.kiosk_id,r.seller_id,r.address,r.latitude,r.longitude,r.reason,
@@ -148,7 +141,7 @@ public static class KioskLocationChange
                 note?.Length > 1000 || note?.Any(char.IsControl) == true) return Results.BadRequest();
             await using var conn = await data.OpenConnectionAsync(ct);
             await using var tx = await conn.BeginTransactionAsync(ct);
-            if (!await ActiveActor(conn, tx, actor, "OPERATIONS_MANAGER", ct)) return Results.Forbid();
+            if (!await UserAccessRead.HasActiveRoleForShareAsync(conn, tx, actor, "OPERATIONS_MANAGER", ct)) return Results.Forbid();
             Guid kioskId;
             await using (var lookup = new NpgsqlCommand("SELECT kiosk_id FROM kiosk_ops.kiosk_location_requests WHERE id=@id", conn, tx))
             {
@@ -235,15 +228,6 @@ public static class KioskLocationChange
             return Results.Ok(result);
         }).RequireAuthorization("OperationsManager").WithTags("KioskOps")
           .Produces<KioskLocationChangeResponse>();
-    }
-
-    private static async Task<bool> ActiveActor(NpgsqlConnection conn, NpgsqlTransaction? tx,
-        Guid actor, string role, CancellationToken ct)
-    {
-        await using var cmd = new NpgsqlCommand("SELECT 1 FROM identity.users WHERE id=@id AND role=@role AND status='ACTIVE' FOR SHARE", conn, tx);
-        cmd.Parameters.AddWithValue("id", actor);
-        cmd.Parameters.AddWithValue("role", role);
-        return await cmd.ExecuteScalarAsync(ct) is not null;
     }
 
     private static async Task<KioskLocationChangeResponse?> ReadAsync(NpgsqlConnection conn,
