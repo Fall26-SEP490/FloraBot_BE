@@ -37,4 +37,97 @@ public static class VerifiedAttachments
         command.Parameters.AddWithValue("hash", media.Sha256);
         if (await command.ExecuteNonQueryAsync(ct) != 1) throw new InvalidOperationException("Attachment metadata could not be recorded.");
     }
+
+    internal static async Task<bool> TryReorderProductPhotosAsync(NpgsqlConnection connection,
+        NpgsqlTransaction transaction, Guid productId, IReadOnlyList<Guid> photoIds, CancellationToken ct)
+    {
+        await using (var check = new NpgsqlCommand("""
+            SELECT array_agg(id ORDER BY id) FROM notify.attachments
+            WHERE owner_service='catalog' AND owner_type='flower_product'
+              AND owner_id=@product AND phase='PRODUCT' AND NOT is_hidden
+            """, connection, transaction))
+        {
+            check.Parameters.AddWithValue("product", productId);
+            var existing = await check.ExecuteScalarAsync(ct) as Guid[] ?? [];
+            if (existing.Length != photoIds.Count || existing.Except(photoIds).Any())
+                return false;
+        }
+        await using (var clear = new NpgsqlCommand("""
+            UPDATE notify.attachments SET is_cover=false
+            WHERE owner_service='catalog' AND owner_type='flower_product'
+              AND owner_id=@product AND phase='PRODUCT' AND NOT is_hidden
+            """, connection, transaction))
+        {
+            clear.Parameters.AddWithValue("product", productId);
+            await clear.ExecuteNonQueryAsync(ct);
+        }
+        for (var position = 0; position < photoIds.Count; position++)
+        {
+            await using var order = new NpgsqlCommand("""
+                UPDATE notify.attachments SET sort_order=@position,is_cover=@cover
+                WHERE id=@id AND owner_id=@product AND owner_service='catalog'
+                  AND owner_type='flower_product' AND phase='PRODUCT' AND NOT is_hidden
+                """, connection, transaction);
+            order.Parameters.AddWithValue("position", position + 1);
+            order.Parameters.AddWithValue("cover", position == 0);
+            order.Parameters.AddWithValue("id", photoIds[position]);
+            order.Parameters.AddWithValue("product", productId);
+            await order.ExecuteNonQueryAsync(ct);
+        }
+        return true;
+    }
+
+    internal static async Task<bool> TryHideProductPhotoAsync(NpgsqlConnection connection,
+        NpgsqlTransaction transaction, Guid productId, Guid photoId, CancellationToken ct)
+    {
+        await using (var hide = new NpgsqlCommand("""
+            UPDATE notify.attachments SET is_hidden=true,is_cover=false
+            WHERE id=@id AND owner_id=@product AND owner_service='catalog'
+              AND owner_type='flower_product' AND phase='PRODUCT' AND NOT is_hidden
+            """, connection, transaction))
+        {
+            hide.Parameters.AddWithValue("id", photoId);
+            hide.Parameters.AddWithValue("product", productId);
+            if (await hide.ExecuteNonQueryAsync(ct) != 1) return false;
+        }
+        await using (var cover = new NpgsqlCommand("""
+            UPDATE notify.attachments SET is_cover=true WHERE id=(
+              SELECT id FROM notify.attachments WHERE owner_service='catalog'
+                AND owner_type='flower_product' AND owner_id=@product
+                AND phase='PRODUCT' AND NOT is_hidden
+              ORDER BY is_cover DESC,sort_order,created_at,id LIMIT 1)
+              AND NOT EXISTS (
+                SELECT 1 FROM notify.attachments WHERE owner_service='catalog'
+                  AND owner_type='flower_product' AND owner_id=@product
+                  AND phase='PRODUCT' AND NOT is_hidden AND is_cover)
+            """, connection, transaction))
+        {
+            cover.Parameters.AddWithValue("product", productId);
+            await cover.ExecuteNonQueryAsync(ct);
+        }
+        return true;
+    }
+
+    internal static async Task<(bool IsCover, int SortOrder)> AssignProductPhotoLayoutAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, Guid productId, Guid id, CancellationToken ct)
+    {
+        await using (var layout = new NpgsqlCommand("""
+            UPDATE notify.attachments SET
+              sort_order=coalesce((SELECT max(sort_order)+1 FROM notify.attachments
+                WHERE owner_service='catalog' AND owner_type='flower_product'
+                  AND owner_id=@product AND phase='PRODUCT' AND NOT is_hidden AND id<>@id),1),
+              is_cover=NOT EXISTS (SELECT 1 FROM notify.attachments
+                WHERE owner_service='catalog' AND owner_type='flower_product'
+                  AND owner_id=@product AND phase='PRODUCT' AND NOT is_hidden
+                  AND is_cover AND id<>@id)
+            WHERE id=@id RETURNING is_cover,sort_order
+            """, connection, transaction))
+        {
+            layout.Parameters.AddWithValue("id", id);
+            layout.Parameters.AddWithValue("product", productId);
+            await using var reader = await layout.ExecuteReaderAsync(ct);
+            if (!await reader.ReadAsync(ct)) throw new InvalidOperationException("Uploaded photo not found.");
+            return (reader.GetBoolean(0), reader.GetInt32(1));
+        }
+    }
 }

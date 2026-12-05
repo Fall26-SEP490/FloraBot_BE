@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using FloraBot.Api.Data;
+using FloraBot.Api.Modules.Identity;
 using Microsoft.EntityFrameworkCore;
 
 namespace FloraBot.Api.Modules.Notify;
@@ -18,7 +19,7 @@ public static class AdminAuditRead
         {
             http.Response.Headers.CacheControl = "no-store";
             if (!Guid.TryParse(http.User.FindFirstValue("sub"), out var actor)) return Results.Unauthorized();
-            if (!await db.Users.AsNoTracking().AnyAsync(x => x.Id == actor && x.Role == "ADMIN" && x.Status == "ACTIVE", ct))
+            if (!await UserAccessRead.IsActiveAdminAsync(db, actor, ct))
                 return Results.Forbid();
             var number = page.GetValueOrDefault(1);
             if (number is < 1 or > 100000 || action?.Length > 100 || entityType?.Length > 100 || from > to)
@@ -41,7 +42,7 @@ public static class AdminAuditRead
         {
             http.Response.Headers.CacheControl = "no-store";
             if (!Guid.TryParse(http.User.FindFirstValue("sub"), out var actor)) return Results.Unauthorized();
-            if (!await db.Users.AsNoTracking().AnyAsync(x => x.Id == actor && x.Role == "ADMIN" && x.Status == "ACTIVE", ct))
+            if (!await UserAccessRead.IsActiveAdminAsync(db, actor, ct))
                 return Results.Forbid();
             var row = await db.AuditLogs.AsNoTracking().Where(x => x.Id == id)
                 .Select(x => new AuditEntry(x.Id, x.ActorType, x.ActorId, x.Action,

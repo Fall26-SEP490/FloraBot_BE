@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using System.Text.Json;
+using FloraBot.Api.Modules.Identity;
 using FloraBot.Api.Modules.Notify;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.OpenApi;
@@ -41,39 +42,8 @@ public static class ProductPhotos
             await using var transaction = await connection.BeginTransactionAsync(ct);
             if (!await CheckOwnerAsync(connection, transaction, productId,
                 Guid.Parse(http.User.FindFirstValue("sub")!), ct)) return Results.NotFound();
-            await using (var check = new NpgsqlCommand("""
-                SELECT array_agg(id ORDER BY id) FROM notify.attachments
-                WHERE owner_service='catalog' AND owner_type='flower_product'
-                  AND owner_id=@product AND phase='PRODUCT' AND NOT is_hidden
-                """, connection, transaction))
-            {
-                check.Parameters.AddWithValue("product", productId);
-                var existing = await check.ExecuteScalarAsync(ct) as Guid[] ?? [];
-                if (existing.Length != input.PhotoIds.Count || existing.Except(input.PhotoIds).Any())
-                    return Results.Problem(statusCode: 409, detail: "Danh sách ảnh đã thay đổi. Tải lại trước khi sắp xếp.");
-            }
-            await using (var clear = new NpgsqlCommand("""
-                UPDATE notify.attachments SET is_cover=false
-                WHERE owner_service='catalog' AND owner_type='flower_product'
-                  AND owner_id=@product AND phase='PRODUCT' AND NOT is_hidden
-                """, connection, transaction))
-            {
-                clear.Parameters.AddWithValue("product", productId);
-                await clear.ExecuteNonQueryAsync(ct);
-            }
-            for (var position = 0; position < input.PhotoIds.Count; position++)
-            {
-                await using var order = new NpgsqlCommand("""
-                    UPDATE notify.attachments SET sort_order=@position,is_cover=@cover
-                    WHERE id=@id AND owner_id=@product AND owner_service='catalog'
-                      AND owner_type='flower_product' AND phase='PRODUCT' AND NOT is_hidden
-                    """, connection, transaction);
-                order.Parameters.AddWithValue("position", position + 1);
-                order.Parameters.AddWithValue("cover", position == 0);
-                order.Parameters.AddWithValue("id", input.PhotoIds[position]);
-                order.Parameters.AddWithValue("product", productId);
-                await order.ExecuteNonQueryAsync(ct);
-            }
+            if (!await VerifiedAttachments.TryReorderProductPhotosAsync(connection, transaction, productId, input.PhotoIds, ct))
+                return Results.Problem(statusCode: 409, detail: "Danh sách ảnh đã thay đổi. Tải lại trước khi sắp xếp.");
             await AuditAsync(connection, transaction, Guid.Parse(http.User.FindFirstValue("sub")!),
                 "PRODUCT_PHOTOS_REORDERED", productId, ct);
             await transaction.CommitAsync(ct);
@@ -89,31 +59,8 @@ public static class ProductPhotos
             await using var connection = await source.OpenConnectionAsync(ct);
             await using var transaction = await connection.BeginTransactionAsync(ct);
             if (!await CheckOwnerAsync(connection, transaction, productId, actor, ct)) return Results.NotFound();
-            await using (var hide = new NpgsqlCommand("""
-                UPDATE notify.attachments SET is_hidden=true,is_cover=false
-                WHERE id=@id AND owner_id=@product AND owner_service='catalog'
-                  AND owner_type='flower_product' AND phase='PRODUCT' AND NOT is_hidden
-                """, connection, transaction))
-            {
-                hide.Parameters.AddWithValue("id", photoId);
-                hide.Parameters.AddWithValue("product", productId);
-                if (await hide.ExecuteNonQueryAsync(ct) != 1) return Results.NotFound();
-            }
-            await using (var cover = new NpgsqlCommand("""
-                UPDATE notify.attachments SET is_cover=true WHERE id=(
-                  SELECT id FROM notify.attachments WHERE owner_service='catalog'
-                    AND owner_type='flower_product' AND owner_id=@product
-                    AND phase='PRODUCT' AND NOT is_hidden
-                  ORDER BY is_cover DESC,sort_order,created_at,id LIMIT 1)
-                  AND NOT EXISTS (
-                    SELECT 1 FROM notify.attachments WHERE owner_service='catalog'
-                      AND owner_type='flower_product' AND owner_id=@product
-                      AND phase='PRODUCT' AND NOT is_hidden AND is_cover)
-                """, connection, transaction))
-            {
-                cover.Parameters.AddWithValue("product", productId);
-                await cover.ExecuteNonQueryAsync(ct);
-            }
+            if (!await VerifiedAttachments.TryHideProductPhotoAsync(connection, transaction, productId, photoId, ct))
+                return Results.NotFound();
             await AuditAsync(connection, transaction, actor, "PRODUCT_PHOTO_HIDDEN", photoId, ct);
             await transaction.CommitAsync(ct);
             return Results.NoContent();
@@ -175,27 +122,8 @@ public static class ProductPhotos
         attach.Parameters.AddWithValue("url", uploaded.Url);
         var id = (Guid)(await attach.ExecuteScalarAsync(ct))!;
         await VerifiedAttachments.SetMetadataAsync(connection, transaction, id, uploaded, ct);
-        bool isCover;
-        int sortOrder;
-        await using (var layout = new NpgsqlCommand("""
-            UPDATE notify.attachments SET
-              sort_order=coalesce((SELECT max(sort_order)+1 FROM notify.attachments
-                WHERE owner_service='catalog' AND owner_type='flower_product'
-                  AND owner_id=@product AND phase='PRODUCT' AND NOT is_hidden AND id<>@id),1),
-              is_cover=NOT EXISTS (SELECT 1 FROM notify.attachments
-                WHERE owner_service='catalog' AND owner_type='flower_product'
-                  AND owner_id=@product AND phase='PRODUCT' AND NOT is_hidden
-                  AND is_cover AND id<>@id)
-            WHERE id=@id RETURNING is_cover,sort_order
-            """, connection, transaction))
-        {
-            layout.Parameters.AddWithValue("id", id);
-            layout.Parameters.AddWithValue("product", productId);
-            await using var reader = await layout.ExecuteReaderAsync(ct);
-            if (!await reader.ReadAsync(ct)) throw new InvalidOperationException("Uploaded photo not found.");
-            isCover = reader.GetBoolean(0);
-            sortOrder = reader.GetInt32(1);
-        }
+        var (isCover, sortOrder) = await VerifiedAttachments.AssignProductPhotoLayoutAsync(
+            connection, transaction, productId, id, ct);
         await transaction.CommitAsync(ct);
         return Results.Ok(new ProductPhotoResponse(id, uploaded.Url, uploaded.MimeType, uploaded.SizeBytes, uploaded.Sha256, isCover, sortOrder));
     }
@@ -207,10 +135,8 @@ public static class ProductPhotos
         if (await command.ExecuteScalarAsync(ct) is not Guid owner) return false;
 
         // Verify the actor belongs to the product's owner (or is active admin) to preserve foreign/missing indistinguishability (404)
-        await using var userCheck = new NpgsqlCommand("SELECT 1 FROM identity.users WHERE id=@actor AND status='ACTIVE' AND (role='ADMIN' OR (role='SELLER' AND seller_id=@owner))", connection, transaction);
-        userCheck.Parameters.AddWithValue("actor", actor);
-        userCheck.Parameters.AddWithValue("owner", owner);
-        if (await userCheck.ExecuteScalarAsync(ct) is null) return false;
+        if (!await UserAccessRead.IsActiveAdminOrSellerOwnerAsync(connection, transaction, actor, owner, ct))
+            return false;
 
         await using var access = new NpgsqlCommand(editing ? "SELECT flow.check_catalog_editor(@product,@actor)" : "SELECT flow.check_seller_user(@actor,@seller)", connection, transaction);
         access.Parameters.AddWithValue("actor", actor);

@@ -45,4 +45,16 @@ internal static class UserAccessRead
         cmd.Parameters.AddWithValue("seller", seller);
         return await cmd.ExecuteScalarAsync(ct) is not null;
     }
+
+    public static Task<bool> IsActiveAdminAsync(FloraDbContext db, Guid actor, CancellationToken ct) =>
+        db.Users.AsNoTracking().AnyAsync(user => user.Id == actor && user.Role == "ADMIN" && user.Status == "ACTIVE", ct);
+
+    public static async Task<bool> IsActiveAdminOrSellerOwnerAsync(NpgsqlConnection connection,
+        NpgsqlTransaction transaction, Guid actor, Guid owner, CancellationToken ct)
+    {
+        await using var userCheck = new NpgsqlCommand("SELECT 1 FROM identity.users WHERE id=@actor AND status='ACTIVE' AND (role='ADMIN' OR (role='SELLER' AND seller_id=@owner))", connection, transaction);
+        userCheck.Parameters.AddWithValue("actor", actor);
+        userCheck.Parameters.AddWithValue("owner", owner);
+        return await userCheck.ExecuteScalarAsync(ct) is not null;
+    }
 }
