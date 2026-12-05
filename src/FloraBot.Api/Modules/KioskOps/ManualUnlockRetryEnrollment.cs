@@ -111,7 +111,7 @@ public static class ManualUnlockRetryEnrollment
                 if (input.Enabled)
                 {
                     if (kioskStatus != "ONLINE")
-                        return Results.Problem(statusCode: 409, detail: "Kiosk hiện đang không trực tuyến.");
+                        return Results.Problem(statusCode: 409, detail: "Kiosk hiện đang ngoại tuyến.");
 
                     if (!lastHeartbeat.HasValue ||
                         now.UtcDateTime - lastHeartbeat.Value > TimeSpan.FromSeconds(SlotMaintenancePolicy.TelemetryFreshnessSeconds) ||

@@ -24,7 +24,7 @@ public sealed record RequestedPreorderAccessory(Guid AccessoryId, string Name, i
 public sealed record QuotedPreorderAccessory(Guid AccessoryId, string Name, int Quantity, long UnitPrice, long LineTotal);
 public sealed record WebQuoteInput(long Price, DateTimeOffset PickupAt, string Note, bool Reject = false,
     List<PreorderAccessoryInput>? Accessories = null);
-public sealed record WebFulfillInput(Guid SlotId, string QrCode, Guid? LoadingAccessId = null);
+public sealed record WebFulfillInput(Guid SlotId, string? QrCode = null, Guid? LoadingAccessId = null);
 public sealed record WebCancelInput(string Reason);
 public sealed record WebAcceptInput(long Price, DateTimeOffset PickupAt, string Note, int? QuoteVersion = null);
 public sealed record WebRequestRow(Guid Id, string Kind, string State, Guid ProductId, Guid KioskId, Guid SellerId,
@@ -111,12 +111,12 @@ public static class WebOrders
           .WithDescription("Price là giá phần bó hoa. BE lấy giá danh mục cho phụ kiện được Seller xác nhận; quotedPrice trong GET preorders là tổng phải trả. QuoteVersion phải được gửi lại khi khách chấp nhận báo giá.");
         app.MapPost("/api/sellers/{sellerId:guid}/preorders/{requestId:guid}/fulfill", async (Guid sellerId, Guid requestId, WebFulfillInput input, HttpContext http, NpgsqlDataSource source, ICapPublisher publisher, CancellationToken ct) =>
         {
-            if (input.SlotId == Guid.Empty || string.IsNullOrWhiteSpace(input.QrCode) || input.QrCode.Length > 120
-                || input.QrCode.Any(char.IsControl)) return Results.BadRequest();
+            if (input.SlotId == Guid.Empty) return Results.BadRequest();
             if (!await Owns(source, requestId, null, sellerId, ct)) return Results.NotFound();
             return await StaffPreorders.ConfirmLoadingAsync(source, publisher, requestId, input.SlotId, User(http),
-                null, input.LoadingAccessId, input.QrCode.Trim(), ct);
-        }).RequireAuthorization("Seller", "SameSeller").Produces<FlowResult>();
+                null, input.LoadingAccessId, ct);
+        }).RequireAuthorization("Seller", "SameSeller").Produces<FlowResult>()
+          .WithDescription("Mã bó hoa được máy chủ tự tạo khi nạp thành công. QrCode chỉ giữ để tương thích ứng dụng cũ và không được sử dụng.");
     }
 
     internal static async Task<bool> Owns(NpgsqlDataSource source, Guid id, Guid? customer, Guid? seller, CancellationToken ct)

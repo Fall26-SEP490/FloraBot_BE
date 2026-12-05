@@ -16,7 +16,7 @@ public sealed record StaffPreorderCandidate(Guid RequestId, Guid OrderId, string
 public sealed record StaffPreorderSlot(Guid Id, string SlotCode, string? Zone);
 public sealed record StaffPreorderOptions(List<StaffPreorderCandidate> Preorders, List<StaffPreorderSlot> Slots);
 public sealed record AssignStaffPreorderInput(Guid Id, Guid AssigneeId, Guid SlotId, string Instructions);
-public sealed record StaffPreorderFulfillInput(Guid SlotId, string QrCode, Guid? LoadingAccessId = null);
+public sealed record StaffPreorderFulfillInput(Guid SlotId, string? QrCode = null, Guid? LoadingAccessId = null);
 public sealed record StaffPreorderFulfillResult(Guid RequestId, Guid BouquetId);
 
 public static class StaffPreorders
@@ -44,12 +44,11 @@ public static class StaffPreorders
             HttpContext http,
             CancellationToken ct) =>
         {
-            if (input.SlotId == Guid.Empty || string.IsNullOrWhiteSpace(input.QrCode) ||
-                input.QrCode.Trim().Length > 120 || input.QrCode.Any(char.IsControl))
+            if (input.SlotId == Guid.Empty)
                 return Results.BadRequest();
 
             return await ConfirmLoadingAsync(data, publisher, requestId, input.SlotId, Actor(http), taskId,
-                input.LoadingAccessId, input.QrCode.Trim(), ct);
+                input.LoadingAccessId, ct);
         })
             .RequireAuthorization("SellerStaff")
             .WithTags("Ordering")
@@ -58,7 +57,7 @@ public static class StaffPreorders
     }
 
     internal static async Task<IResult> ConfirmLoadingAsync(NpgsqlDataSource data, ICapPublisher publisher,
-        Guid requestId, Guid slotId, Guid actor, Guid? task, Guid? challenge, string qr, CancellationToken ct)
+        Guid requestId, Guid slotId, Guid actor, Guid? task, Guid? challenge, CancellationToken ct)
     {
         if (challenge is null || challenge == Guid.Empty) return Results.NotFound();
         await using var connection = await data.OpenConnectionAsync(ct);
@@ -75,7 +74,8 @@ public static class StaffPreorders
             command.Parameters.AddWithValue("slot", slotId);
             command.Parameters.AddWithValue("actor", actor);
             command.Parameters.AddWithValue("task", NpgsqlDbType.Uuid, (object?)task ?? DBNull.Value);
-            command.Parameters.AddWithValue("qr", qr);
+            // The database creates the code inside the locked loading session.
+            command.Parameters.Add("qr", NpgsqlDbType.Text).Value = DBNull.Value;
             if (await command.ExecuteScalarAsync(ct) is not Guid bouquetId) return Results.NotFound();
             await DomainChanges.PublishAsync(connection, transaction, publisher, watermark, ct);
             await outbox.CommitAsync(ct);
