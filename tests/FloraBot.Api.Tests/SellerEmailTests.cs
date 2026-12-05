@@ -276,6 +276,7 @@ public sealed class SellerEmailTests(ApiFactory factory) : IClassFixture<ApiFact
             });
         });
         using var client = isolated.CreateClient();
+        await CapConsumerReadiness.WaitAsync(isolated.Services);
         client.DefaultRequestHeaders.Authorization = new("Bearer", factory.Token("ADMIN"));
         Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/admin/flows/approve_seller",
             new { p_seller = fixture.Seller, p_package = Guid.Parse("20000000-0000-0000-0000-00000000aa17") })).StatusCode);

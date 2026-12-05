@@ -9,15 +9,16 @@ namespace FloraBot.Api.Tests;
 public sealed class SlotAssignmentTests(ApiFactory factory) : IClassFixture<ApiFactory>
 {
     [Fact]
-    public async Task AssignmentRequiresAdminPaidPackageAndSerializesPackageLimit()
+    public async Task WholeKioskAssignmentRequiresAdminAndValidPackageAndIsIdempotent()
     {
+        await AnnualPackageFixture.EnsureAsync(factory);
         using var scope = factory.Services.CreateScope();
         var data = scope.ServiceProvider.GetRequiredService<NpgsqlDataSource>();
         var seller = Guid.NewGuid(); var kiosk = Guid.NewGuid();
         var slots = Enumerable.Range(0, 4).Select(_ => Guid.NewGuid()).ToArray();
         await using var setup = data.CreateCommand("""
             INSERT INTO identity.sellers(id,shop_name,phone,status,package_id)
-            VALUES(@seller,'Slot assignment test','0901234567','APPROVED','20000000-0000-0000-0000-00000000000a');
+            VALUES(@seller,'Slot assignment test','0901234567','APPROVED','20000000-0000-0000-0000-00000000aa17');
             INSERT INTO kiosk_ops.kiosks(id,code,name,address,region,hardware_id,mqtt_client_id,status)
             VALUES(@kiosk,@kiosk::text,'Assignment kiosk','Test address','HCM',@kiosk::text,@kiosk::text,'ONLINE');
             INSERT INTO kiosk_ops.slots(id,kiosk_id,slot_code,relay_channel)
@@ -28,35 +29,41 @@ public sealed class SlotAssignmentTests(ApiFactory factory) : IClassFixture<ApiF
         try
         {
             using var client = factory.CreateClient();
+            Task<HttpResponseMessage> Assign() => client.PostAsJsonAsync(
+                "/api/admin/flows/assign_kiosk", new { p_kiosk = kiosk, p_seller = seller });
             client.DefaultRequestHeaders.Authorization = new("Bearer", factory.Token());
             Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/admin/slots")).StatusCode);
-            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/admin/flows/assign_slot", new { p_slot = slots[0], p_seller = seller })).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await Assign()).StatusCode);
             client.DefaultRequestHeaders.Authorization = new("Bearer", factory.Token("ADMIN"));
-            Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync("/api/admin/flows/assign_slot", new { p_slot = slots[0], p_seller = seller })).StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict, (await Assign()).StatusCode);
             await using var expired = data.CreateCommand("UPDATE identity.sellers SET status='ACTIVE',package_expires_at=CURRENT_DATE-1 WHERE id=@id");
             expired.Parameters.AddWithValue("id", seller); await expired.ExecuteNonQueryAsync();
-            Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync("/api/admin/flows/assign_slot", new { p_slot = slots[0], p_seller = seller })).StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict, (await Assign()).StatusCode);
             await using var activate = data.CreateCommand("UPDATE identity.sellers SET status='ACTIVE',package_expires_at=CURRENT_DATE+30 WHERE id=@id");
             activate.Parameters.AddWithValue("id", seller); await activate.ExecuteNonQueryAsync();
+
+            // A three-slot package cannot partially assign a four-slot kiosk.
+            Assert.Equal(HttpStatusCode.Conflict, (await Assign()).StatusCode);
+            await using var shrink = data.CreateCommand("DELETE FROM kiosk_ops.slots WHERE id=@id AND status='FREE'");
+            shrink.Parameters.AddWithValue("id", slots[^1]);
+            Assert.Equal(1, await shrink.ExecuteNonQueryAsync());
+
             await using var fault = data.CreateCommand("UPDATE kiosk_ops.slots SET status='FAULT' WHERE id=@id");
             fault.Parameters.AddWithValue("id", slots[0]); await fault.ExecuteNonQueryAsync();
-            Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync("/api/admin/flows/assign_slot", new { p_slot = slots[0], p_seller = seller })).StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict, (await Assign()).StatusCode);
             await using var restore = data.CreateCommand("UPDATE kiosk_ops.slots SET status='FREE' WHERE id=@id");
             restore.Parameters.AddWithValue("id", slots[0]); await restore.ExecuteNonQueryAsync();
-            var responses = await Task.WhenAll(slots.Select(slot => client.PostAsJsonAsync("/api/admin/flows/assign_slot", new { p_slot = slot, p_seller = seller })));
-            Assert.Equal(3, responses.Count(response => response.StatusCode == HttpStatusCode.OK));
-            Assert.Equal(1, responses.Count(response => response.StatusCode == HttpStatusCode.Conflict));
+            var responses = await Task.WhenAll(Assign(), Assign());
+            Assert.All(responses, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
             var list = await client.GetAsync("/api/admin/slots");
             Assert.True(list.Headers.CacheControl?.NoStore);
             var rows = (await list.Content.ReadFromJsonAsync<List<AdminSlotResponse>>())!.Where(row => row.KioskId == kiosk).ToArray();
-            Assert.Equal(4, rows.Length);
+            Assert.Equal(3, rows.Length);
             Assert.Equal(3, rows.Count(row => row.Status == "RENTED_EMPTY" && row.CurrentSellerId == seller));
             Assert.All(rows, row => { Assert.Equal("Assignment kiosk", row.KioskName); Assert.Equal("Test address", row.KioskAddress); });
-            var rented = rows.First(row => row.Status == "RENTED_EMPTY");
-            Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync("/api/admin/flows/assign_slot", new { p_slot = rented.Id, p_seller = seller })).StatusCode);
-            await using var audit = data.CreateCommand("SELECT count(*) FROM notify.audit_logs WHERE entity_id=ANY(@slots) AND action='SLOT_ASSIGNED' AND actor_id='10000000-0000-0000-0000-000000000001'");
-            audit.Parameters.AddWithValue("slots", slots);
-            Assert.Equal(3L, await audit.ExecuteScalarAsync());
+            await using var audit = data.CreateCommand("SELECT count(*) FROM notify.audit_logs WHERE entity_id=@kiosk AND action='KIOSK_ASSIGNED' AND actor_id='10000000-0000-0000-0000-000000000001'");
+            audit.Parameters.AddWithValue("kiosk", kiosk);
+            Assert.Equal(1L, await audit.ExecuteScalarAsync());
         }
         finally
         {

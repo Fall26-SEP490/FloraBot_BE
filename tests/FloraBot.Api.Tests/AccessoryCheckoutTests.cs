@@ -22,6 +22,7 @@ public sealed class AccessoryCheckoutTests(ApiFactory factory) : IClassFixture<A
         var kiosk = Guid.NewGuid(); var otherKiosk = Guid.NewGuid(); var customer = Guid.NewGuid();
         var seller = Guid.NewGuid(); var secondSeller = Guid.NewGuid(); var pausedSeller = Guid.NewGuid();
         var first = Guid.NewGuid(); var second = Guid.NewGuid(); var key = "accessory-fixture-" + kiosk;
+        var slot = Guid.NewGuid();
         await using var setup = source.CreateCommand("""
             INSERT INTO identity.sellers(id,shop_name,phone,status,package_id,package_expires_at) VALUES
               (@seller,'Same shop name','0901112233','ACTIVE','20000000-0000-0000-0000-00000000000a',CURRENT_DATE+30),
@@ -31,12 +32,15 @@ public sealed class AccessoryCheckoutTests(ApiFactory factory) : IClassFixture<A
             INSERT INTO kiosk_ops.kiosks(id,code,name,address,region,hardware_id,mqtt_client_id,status,api_key_hash,last_heartbeat_at)
             VALUES(@kiosk,@kiosk::text,'Accessory fixture','Test','Test',@kiosk::text,@kiosk::text,'ONLINE',@hash,CURRENT_TIMESTAMP),
               (@other,@other::text,'Other fixture','Test','Test',@other::text,@other::text,'ONLINE','unused-fixture-key-hash',CURRENT_TIMESTAMP);
+            INSERT INTO kiosk_ops.slots(id,kiosk_id,slot_code,relay_channel,zone)
+            VALUES(@slot,@kiosk,'W01',0,'WALK_IN');
             INSERT INTO kiosk_ops.accessories(id,seller_id,kiosk_id,name,price,stock_quantity) VALUES
               (@first,@seller,@kiosk,'Ribbon',20000,5),(@second,@secondSeller,@kiosk,'Card',5000,7);
             INSERT INTO kiosk_ops.accessories(seller_id,kiosk_id,name,price,stock_quantity,status) VALUES
               (@seller,@kiosk,'Inactive',1000,10,'INACTIVE'),(@seller,@kiosk,'Empty',1000,0,'ACTIVE'),
               (@pausedSeller,@kiosk,'Paused seller',1000,10,'ACTIVE'),(@seller,@other,'Other kiosk',1000,10,'ACTIVE');
-            """);
+            """ + "\n" + CurrentMainKioskFixture.AssignKioskWithLeaseSql);
+        setup.Parameters.AddWithValue("slot", slot);
         foreach (var pair in new[] { ("kiosk", kiosk), ("other", otherKiosk), ("customer", customer), ("seller", seller), ("secondSeller", secondSeller), ("pausedSeller", pausedSeller), ("first", first), ("second", second) })
             setup.Parameters.AddWithValue(pair.Item1, pair.Item2);
         setup.Parameters.AddWithValue("hash", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))).ToLowerInvariant());
@@ -98,7 +102,12 @@ public sealed class AccessoryCheckoutTests(ApiFactory factory) : IClassFixture<A
         var race = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => client.PostAsJsonAsync(checkoutPath, new { p_bouquets = Array.Empty<Guid>(), p_accessories = new[] { new { id = first, qty = 5 } } })));
         Assert.Single(race, x => x.StatusCode == HttpStatusCode.OK); Assert.Single(race, x => x.StatusCode == HttpStatusCode.Conflict);
         var winner = (await race.Single(x => x.IsSuccessStatusCode).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("result").GetGuid();
-        await using var pay = source.CreateCommand("SELECT flow.checkout_paid(@checkout,@txn,true,100000)");
+        // Replay historical accessory-only settlement through the legacy SQL path.
+        await using var pay = source.CreateCommand("""
+            UPDATE payment.payments SET funding_provenance='PLATFORM_LEGACY'
+            WHERE checkout_id=@checkout AND kind='CHARGE';
+            SELECT flow.checkout_paid(@checkout,@txn,true,100000);
+            """);
         pay.Parameters.AddWithValue("checkout", winner); pay.Parameters.AddWithValue("txn", "accessory-fixture-" + winner);
         await pay.ExecuteNonQueryAsync();
         var completed = (await client.GetFromJsonAsync<CheckoutResponse>($"/api/kiosks/{kiosk}/checkouts/{winner}"))!;

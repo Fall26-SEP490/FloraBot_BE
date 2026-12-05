@@ -54,7 +54,6 @@ public sealed class ManualUnlockRetryRequestTests(ApiFactory factory) : IClassFi
     private async Task<SellerFixture> SetupSellerSessionAsync(
         bool supportsManualRetry = true,
         bool doorVerified = true,
-        bool agedPastCooldown = true,
         string slotStatus = "LOCKED",
         string tokenStatus = "ACKED",
         bool doorOpened = false,
@@ -81,7 +80,7 @@ public sealed class ManualUnlockRetryRequestTests(ApiFactory factory) : IClassFi
         using var scope = factory.Services.CreateScope();
         var data = scope.ServiceProvider.GetRequiredService<NpgsqlDataSource>();
 
-        var issueOffset = agedPastCooldown ? "interval '40 seconds'" : "interval '10 seconds'";
+        const string issueOffset = "interval '40 seconds'";
         var expiryOffset = tokenExpired ? "- interval '5 seconds'" : "interval '5 minutes'";
         var attempts = tokenStatus == "SENT" ? 1 : 1;
 
@@ -441,9 +440,20 @@ public sealed class ManualUnlockRetryRequestTests(ApiFactory factory) : IClassFi
     [Fact]
     public async Task SellerRetryUnlock_RejectsWhenCooldownActive_AndAssertsRetryAfter()
     {
-        // Session and command issued only 10s ago (within 30s cooldown)
-        var f = await SetupSellerSessionAsync(agedPastCooldown: false);
+        var f = await SetupSellerSessionAsync();
         using var client = CreateClient([f.HardwareId], role: "SELLER", userId: f.Actor, sellerId: f.Seller);
+        using var scope = factory.Services.CreateScope();
+        var data = scope.ServiceProvider.GetRequiredService<NpgsqlDataSource>();
+
+        // Anchor the recent ACK after the test host is ready so startup cannot consume the cooldown.
+        await using var refreshAck = data.CreateCommand("""
+            UPDATE kiosk_ops.mqtt_inbox
+            SET occurred_at=public.app_now()-interval '1 second',
+                received_at=public.app_now()-interval '1 second', processed_at=public.app_now()
+            WHERE cmd_id=@cmd AND event='ACK' AND disposition='APPLIED'
+            """);
+        refreshAck.Parameters.AddWithValue("cmd", f.Command);
+        Assert.Equal(1, await refreshAck.ExecuteNonQueryAsync());
 
         var resp = await PostSellerRetryAsync(client, f, new { requestId = Guid.NewGuid() });
 

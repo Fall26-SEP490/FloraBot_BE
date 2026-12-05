@@ -33,6 +33,13 @@ public sealed class OutboxTests(ApiFactory factory) : IClassFixture<ApiFactory>
                 });
             });
         }
+        // Establish the durable subscription before simulating loss of broker access.
+        using (var available = factory.WithWebHostBuilder(builder => Configure(builder, false)))
+        {
+            using var client = available.CreateClient();
+            await CapConsumerReadiness.WaitAsync(available.Services);
+        }
+
         using (var offline = factory.WithWebHostBuilder(builder => Configure(builder, true)))
         {
             using var client = offline.CreateClient();
@@ -70,6 +77,7 @@ public sealed class OutboxTests(ApiFactory factory) : IClassFixture<ApiFactory>
         }
         using var recovered = factory.WithWebHostBuilder(builder => Configure(builder, false));
         using var recoveredClient = recovered.CreateClient();
+        await CapConsumerReadiness.WaitAsync(recovered.Services);
         using var recoveredScope = recovered.Services.CreateScope();
         var recoveredData = recoveredScope.ServiceProvider.GetRequiredService<NpgsqlDataSource>();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));

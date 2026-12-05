@@ -20,7 +20,7 @@ public sealed class SellerAccessoryTests(ApiFactory factory) : IClassFixture<Api
         var item = Guid.NewGuid(); var otherItem = Guid.NewGuid();
         await using var setup = data.CreateCommand("""
             INSERT INTO identity.sellers(id,shop_name,phone,status,package_id,package_expires_at)
-            SELECT id,'Accessory shop fixture','0901112233','ACTIVE','20000000-0000-0000-0000-00000000000a',CURRENT_DATE+30 FROM unnest(ARRAY[@seller,@otherSeller]::uuid[]) id;
+            SELECT id,'Accessory shop fixture','0901112233','ACTIVE','20000000-0000-0000-0000-00000000000d',CURRENT_DATE+30 FROM unnest(ARRAY[@seller,@otherSeller]::uuid[]) id;
             INSERT INTO identity.users(id,email,password_hash,full_name,role,seller_id)
             VALUES(@user,@user::text||'@example.invalid','!unprovisioned','Accessory seller','SELLER',@seller);
             INSERT INTO identity.users(id,email,password_hash,full_name,role,status)
