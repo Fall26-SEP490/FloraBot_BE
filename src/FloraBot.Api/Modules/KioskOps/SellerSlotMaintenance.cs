@@ -321,7 +321,7 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
                 return Results.Problem(statusCode: 409, detail: "Ô không còn được phân công hoạt động cho shop.");
 
             if (auth.Kiosk.Status != "ONLINE")
-                return Results.Problem(statusCode: 409, detail: "Kiosk hiện đang không trực tuyến.");
+                return Results.Problem(statusCode: 409, detail: "Kiosk hiện đang ngoại tuyến.");
 
             var qualityReplacementLoad = false;
             if (auth.Slot.Zone == "PREORDER" && action == MaintenanceAction.Load && auth.Actor.Role == "SELLER_STAFF")
