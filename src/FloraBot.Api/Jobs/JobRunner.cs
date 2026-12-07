@@ -17,7 +17,7 @@ public sealed class JobRunner(NpgsqlDataSource data, IConnectionMultiplexer redi
     {
         "mark_offline_kiosks", "expire_pending_subscriptions", "roll_subscriptions",
         "expire_pending_payments", "expire_pickups", "expire_tokens", "expire_bouquets",
-        "settle_due_orders", "reconcile_daily", "remind_subscriptions", "expire_web_orders", "expire_quality_replacements"
+        "settle_due_orders", "reconcile_daily", "remind_subscriptions", "remind_preorder_pickups", "expire_web_orders", "expire_quality_replacements"
     });
     private const string ReleaseScript = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
     public static string AdvisoryKey(string name) => $"florabot:jobs:{name}";
@@ -41,7 +41,7 @@ public sealed class JobRunner(NpgsqlDataSource data, IConnectionMultiplexer redi
         {
             await using var connection = await data.OpenConnectionAsync(ct);
             using var scope = scopes.CreateScope();
-            if (name == "remind_subscriptions" && scope.ServiceProvider.GetRequiredService<EmailSettings>().Provider == EmailProvider.Disabled)
+            if (name is "remind_subscriptions" or "remind_preorder_pickups" && scope.ServiceProvider.GetRequiredService<EmailSettings>().Provider == EmailProvider.Disabled)
                 return new(false, 0);
             var publisher = scope.ServiceProvider.GetRequiredService<ICapPublisher>();
             using var outbox = await connection.BeginTransactionAsync(publisher, cancellationToken: ct);
@@ -56,6 +56,8 @@ public sealed class JobRunner(NpgsqlDataSource data, IConnectionMultiplexer redi
             var watermark = await TransactionChanges.WatermarkAsync(connection, transaction, ct);
             var result = name == "remind_subscriptions"
                 ? new JobResult(true, await Modules.Identity.SubscriptionReminders.EnqueueAsync(connection, transaction, publisher, ct))
+                : name == "remind_preorder_pickups"
+                ? new JobResult(true, await Modules.Ordering.PreorderPickupExpiryEmails.EnqueueAsync(connection, transaction, publisher, ct))
                 : name == "reconcile_daily"
                 ? await ReconcileAsync(connection, transaction, ct)
                 : await ExecuteFlowAsync(name, connection, transaction, ct);
