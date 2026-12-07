@@ -32,12 +32,17 @@ CREATE TABLE IF NOT EXISTS ordering.preorder_retrievals (
 CREATE INDEX IF NOT EXISTS preorder_retrievals_seller_state_idx
   ON ordering.preorder_retrievals(seller_id,state,created_at DESC);
 
--- Future prepaid custom orders use the new 24-hour collection window.
+-- Apply the new window to orders that have not been loaded. A loaded order
+-- keeps its existing window, which was validated against the bouquet's shelf
+-- life when the shop loaded it. This also covers holds on faulted slots.
 UPDATE ordering.web_requests r
 SET pickup_before = r.pickup_at + interval '24 hours', updated_at = public.app_now()
 FROM ordering.orders o
 WHERE o.id=r.order_id AND r.kind='CUSTOM' AND r.state='ORDERED'
-  AND o.status IN ('PAID','DISPENSING') AND r.pickup_before>public.app_now();
+  AND o.status IN ('PAID','DISPENSING') AND r.pickup_before>public.app_now()
+  AND NOT EXISTS (
+    SELECT 1 FROM kiosk_ops.slots s WHERE s.hold_order_id=o.id
+  );
 
 -- Loading is the contractual start of the customer's collection window.
 CREATE OR REPLACE FUNCTION flow.web_fulfill(p_id uuid, p_seller uuid, p_actor uuid, p_slot uuid, p_qr text)

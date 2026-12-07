@@ -88,6 +88,7 @@ public sealed class PreorderPickupExpiryEmailSubscriber(EmailSettings settings, 
             deliveryId = $"preorder-store-pickup:{message.RequestId}";
             update = "UPDATE ordering.preorder_retrievals SET ready_email_sent_at=public.app_now() WHERE request_id=@request AND ready_email_sent_at IS NULL";
         }
+        await reader.DisposeAsync();
         await delivery.SendOnceAsync(deliveryId, new TransactionalEmail(email, subject, text), CancellationToken.None);
         await using var mark = new NpgsqlCommand(update, connection); mark.Parameters.AddWithValue("request", message.RequestId);
         await mark.ExecuteNonQueryAsync();
