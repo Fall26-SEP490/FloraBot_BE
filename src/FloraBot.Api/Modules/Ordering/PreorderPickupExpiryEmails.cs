@@ -50,7 +50,7 @@ public sealed class PreorderPickupExpiryEmailSubscriber(EmailSettings settings, 
         if (settings.Provider == EmailProvider.Disabled || message.RequestId == Guid.Empty) return;
         await using var connection = await data.OpenConnectionAsync();
         await using var command = new NpgsqlCommand("""
-            SELECT u.email,w.state,w.pickup_before,w.display_snapshot->>'product',s.shop_name,s.address,
+            SELECT u.email,w.state,w.pickup_before,w.display_snapshot->>'product',s.shop_name,s.phone,
                    r.state,r.ready_email_sent_at,w.pickup_reminder_sent_at
             FROM ordering.web_requests w
             JOIN identity.users u ON u.id=w.customer_id AND u.status='ACTIVE'
@@ -66,7 +66,8 @@ public sealed class PreorderPickupExpiryEmailSubscriber(EmailSettings settings, 
         var state = reader.GetString(1);
         var deadline = reader.GetFieldValue<DateTimeOffset>(2).ToOffset(TimeSpan.FromHours(7)).ToString("HH:mm dd/MM/yyyy");
         var flower = reader.IsDBNull(3) ? "Bó hoa đặt trước" : reader.GetString(3);
-        var shop = reader.GetString(4); var address = reader.IsDBNull(5) ? "liên hệ shop để biết địa chỉ" : reader.GetString(5);
+        var shop = reader.GetString(4);
+        var phone = reader.IsDBNull(5) ? null : reader.GetString(5);
         string subject; string text; string deliveryId; string update;
         if (message.Kind == "REMINDER")
         {
@@ -80,7 +81,10 @@ public sealed class PreorderPickupExpiryEmailSubscriber(EmailSettings settings, 
         {
             if (state != "STORE_PICKUP_READY" || reader.IsDBNull(6) || reader.GetString(6) != "RETRIEVED_TO_SHOP" || !reader.IsDBNull(7)) return;
             subject = "FloraBot: Hoa của bạn đã được đưa về shop";
-            text = $"Chào bạn,\n\nBạn đã quá thời hạn nhận {flower} tại kiosk. Shop đã thu hồi và giữ hoa để bạn đến nhận trực tiếp.\n\nShop: {shop}\nĐịa chỉ: {address}\n\nĐơn đã thanh toán được giữ theo quy định, không hoàn tiền tự động.";
+            var contact = string.IsNullOrWhiteSpace(phone)
+                ? $"Vui lòng liên hệ shop {shop} để được hướng dẫn địa điểm và thời gian nhận hoa."
+                : $"Vui lòng liên hệ shop {shop} qua số {phone} để được hướng dẫn địa điểm và thời gian nhận hoa.";
+            text = $"Chào bạn,\n\nBạn đã quá thời hạn nhận {flower} tại kiosk. Shop đã thu hồi và giữ hoa để bạn đến nhận trực tiếp.\n\n{contact}\n\nĐơn đã thanh toán được giữ theo quy định, không hoàn tiền tự động.";
             deliveryId = $"preorder-store-pickup:{message.RequestId}";
             update = "UPDATE ordering.preorder_retrievals SET ready_email_sent_at=public.app_now() WHERE request_id=@request AND ready_email_sent_at IS NULL";
         }
