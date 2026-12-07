@@ -348,14 +348,18 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
                 await using var retrieval = new NpgsqlCommand("""
                     SELECT 1
                     FROM ordering.preorder_retrievals r
-                    JOIN kiosk_ops.staff_inventory_tasks i ON i.task_id=r.task_id
-                    JOIN kiosk_ops.staff_tasks t ON t.id=r.task_id
-                    WHERE r.task_id=@task AND r.kiosk_id=@kiosk AND r.slot_id=@slot AND r.bouquet_id=@bouquet
-                      AND r.state='ASSIGNED' AND i.action='REMOVE' AND i.expected_bouquet_id=@bouquet
-                      AND t.assignee_id=@actor AND t.seller_id=@seller AND t.status='IN_PROGRESS'
-                    FOR SHARE OF r,i,t
+                    WHERE r.kiosk_id=@kiosk AND r.slot_id=@slot AND r.bouquet_id=@bouquet AND r.seller_id=@seller
+                      AND ((@owner AND (r.state='PENDING_ASSIGNMENT'
+                              OR (r.state='SELF_ASSIGNED' AND r.self_actor_id=@actor)))
+                        OR (r.state='ASSIGNED' AND r.task_id=@task AND EXISTS (
+                            SELECT 1 FROM kiosk_ops.staff_inventory_tasks i
+                            JOIN kiosk_ops.staff_tasks t ON t.id=i.task_id
+                            WHERE t.id=r.task_id AND i.action='REMOVE' AND i.expected_bouquet_id=@bouquet
+                              AND t.assignee_id=@actor AND t.seller_id=@seller AND t.status='IN_PROGRESS')))
+                    FOR UPDATE OF r
                     """, connection, transaction);
                 retrieval.Parameters.AddWithValue("task", input.Id);
+                retrieval.Parameters.AddWithValue("owner", auth.Actor.Role == "SELLER");
                 retrieval.Parameters.AddWithValue("kiosk", kioskId);
                 retrieval.Parameters.AddWithValue("slot", slotId);
                 retrieval.Parameters.AddWithValue("bouquet", retrievalBouquet);
@@ -610,6 +614,22 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
                 insertSession.Parameters.AddWithValue("expiresAt", expiresAt15.UtcDateTime);
                 insertSession.Parameters.AddWithValue("cmdId", cmdId);
                 await insertSession.ExecuteNonQueryAsync(ct);
+            }
+
+            if (expiredPreorderRetrieval && auth.Actor.Role == "SELLER")
+            {
+                await using var claim = new NpgsqlCommand("""
+                    UPDATE ordering.preorder_retrievals
+                    SET state='SELF_ASSIGNED',self_actor_id=@actor,self_session_id=@session
+                    WHERE slot_id=@slot AND bouquet_id=@bouquet AND seller_id=@seller
+                      AND state IN ('PENDING_ASSIGNMENT','SELF_ASSIGNED')
+                    """, connection, transaction);
+                claim.Parameters.AddWithValue("actor", actorId);
+                claim.Parameters.AddWithValue("session", input.Id);
+                claim.Parameters.AddWithValue("slot", slotId);
+                claim.Parameters.AddWithValue("bouquet", auth.Slot.BouquetId!.Value);
+                claim.Parameters.AddWithValue("seller", sellerId);
+                await claim.ExecuteNonQueryAsync(ct);
             }
 
             var watermark = await TransactionChanges.WatermarkAsync(connection, transaction, ct);

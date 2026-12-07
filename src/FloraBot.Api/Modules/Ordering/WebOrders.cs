@@ -33,14 +33,19 @@ public sealed record WebRequestRow(Guid Id, string Kind, string State, Guid Prod
     string? TrackingToken, bool Ready, DateTimeOffset? PayBefore, string? ProductName, string? ShopName,
     string? KioskName, string? Address, long? QuotedFlowerPrice, long QuotedAccessoryTotal, int QuoteVersion,
     List<RequestedPreorderAccessory> RequestedAccessories, List<QuotedPreorderAccessory> QuotedAccessories,
-    DateTimeOffset? CreatedAt = null);
+    DateTimeOffset? CreatedAt = null, string? StorePickupAddress = null, string? StorePickupHours = null,
+    DateTimeOffset? StorePickupBefore = null, string? StorePickupCode = null);
 public sealed record WebRequestPage(List<WebRequestRow> Items, int Page, bool HasMore);
 
 public static class WebOrders
 {
     public static void MapWebOrders(this WebApplication app)
     {
-        app.MapGet("/api/member/preorders", (int? page, HttpContext http, NpgsqlDataSource source, CancellationToken ct) => ReadAsync(source, User(http), null, true, page, ct)).RequireAuthorization("PreorderCustomer").Produces<WebRequestPage>();
+        app.MapGet("/api/member/preorders", (int? page, HttpContext http, NpgsqlDataSource source, CancellationToken ct) =>
+        {
+            http.Response.Headers.CacheControl = "no-store";
+            return ReadAsync(source, User(http), null, true, page, ct);
+        }).RequireAuthorization("PreorderCustomer").Produces<WebRequestPage>();
         app.MapGet("/api/sellers/{sellerId:guid}/preorders", (Guid sellerId, int? page, NpgsqlDataSource source, CancellationToken ct) => ReadAsync(source, null, sellerId, false, page, ct)).RequireAuthorization("Merchant", "SameSeller").Produces<WebRequestPage>();
         app.MapGet("/api/admin/preorders", (int? page, NpgsqlDataSource source, CancellationToken ct) => ReadAsync(source, null, null, false, page, ct)).RequireAuthorization("Admin").Produces<WebRequestPage>();
         app.MapPost("/api/member/preorders", async (WebRequestInput input, HttpContext http, NpgsqlDataSource source, FloraDbContext db, ICapPublisher publisher, CancellationToken ct) =>
@@ -155,11 +160,16 @@ public static class WebOrders
         await using var command = source.CreateCommand("""
             SELECT r.id,r.kind,r.state,r.product_id,r.kiosk_id,r.seller_id,r.instructions,r.pickup_at,r.pickup_before,r.quoted_price,r.quote_note,r.quote_expires_at,
               o.id,o.checkout_id,o.order_code,o.status,o.tracking_token,
-              EXISTS(SELECT 1 FROM ordering.order_items i WHERE i.order_id=o.id AND i.item_type='BOUQUET' AND i.line_status='ACTIVE'),
+              r.state='ORDERED' AND EXISTS(SELECT 1 FROM ordering.order_items i WHERE i.order_id=o.id AND i.item_type='BOUQUET' AND i.line_status='ACTIVE'),
               o.created_at+flow.cfg_min('hold_minutes'),r.display_snapshot->>'product',r.display_snapshot->>'shop',r.display_snapshot->>'kiosk',r.display_snapshot->>'address',
               r.quoted_flower_price,r.quoted_accessories,r.quote_version,r.requested_accessories,
-              coalesce((SELECT sum((x.value->>'lineTotal')::bigint) FROM jsonb_array_elements(r.quoted_accessories) AS x(value)),0),r.created_at
+              coalesce((SELECT sum((x.value->>'lineTotal')::bigint) FROM jsonb_array_elements(r.quoted_accessories) AS x(value)),0),r.created_at,
+              p.store_address,p.store_hours,p.store_pickup_before,
+              CASE WHEN p.state='STORE_READY' AND r.state='STORE_PICKUP_READY'
+                     AND o.status IN ('PAID','DISPENSING') AND p.store_pickup_before>public.app_now()
+                   THEN p.store_pickup_code END
             FROM ordering.web_requests r LEFT JOIN ordering.orders o ON o.id=r.order_id
+            LEFT JOIN ordering.preorder_retrievals p ON p.request_id=r.id
             WHERE (@customer IS NULL OR r.customer_id=@customer) AND (@seller IS NULL OR r.seller_id=@seller)
             ORDER BY r.created_at DESC,r.id DESC LIMIT 26 OFFSET @offset
             """);
@@ -179,7 +189,11 @@ public static class WebOrders
             reader.IsDBNull(23) ? null : reader.GetInt64(23), reader.GetInt64(27), reader.GetInt32(25),
             JsonSerializer.Deserialize<List<RequestedPreorderAccessory>>(reader.GetString(26), jsonOptions) ?? [],
             JsonSerializer.Deserialize<List<QuotedPreorderAccessory>>(reader.GetString(24), jsonOptions) ?? [],
-            reader.GetFieldValue<DateTimeOffset>(28)));
+            reader.GetFieldValue<DateTimeOffset>(28),
+            reader.IsDBNull(29) ? null : reader.GetString(29),
+            reader.IsDBNull(30) ? null : reader.GetString(30),
+            reader.IsDBNull(31) ? null : reader.GetFieldValue<DateTimeOffset>(31),
+            privateReceipt && !reader.IsDBNull(32) ? reader.GetString(32) : null));
         return Results.Ok(new WebRequestPage(items.Take(25).ToList(), number, items.Count > 25));
     }
 
