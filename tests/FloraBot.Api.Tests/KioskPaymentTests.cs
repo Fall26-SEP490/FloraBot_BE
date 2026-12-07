@@ -431,10 +431,13 @@ public sealed class KioskPaymentTests(ApiFactory factory) : IClassFixture<ApiFac
             incidentAdmin.DefaultRequestHeaders.Authorization = new("Bearer", factory.Token("ADMIN"));
             var incidentPage = (await incidentAdmin.GetFromJsonAsync<FloraBot.Api.Modules.Ordering.AdminIncidentPage>($"/api/admin/incidents?kioskId={kiosk}"))!;
             var incident = Assert.Single(incidentPage.Items, x => x.Kind == "DISPENSE_FAILED");
-            var prematureClose = await incidentAdmin.PostAsJsonAsync("/api/admin/flows/resolve_device_fault", new { p_dispute = incident.Id, p_note = "Refund is still pending" });
-            Assert.Equal(HttpStatusCode.Conflict, prematureClose.StatusCode);
-            var stillOpen = (await incidentAdmin.GetFromJsonAsync<FloraBot.Api.Modules.Ordering.AdminIncidentDetail>($"/api/admin/incidents/{incident.Id}"))!;
-            Assert.Equal("OPEN", stillOpen.Incident.Status);
+            var technicalClose = await incidentAdmin.PostAsJsonAsync("/api/admin/flows/resolve_device_fault", new { p_dispute = incident.Id, p_note = "Kiosk đã được kiểm tra và khắc phục" });
+            technicalClose.EnsureSuccessStatusCode();
+            var resolved = (await incidentAdmin.GetFromJsonAsync<FloraBot.Api.Modules.Ordering.AdminIncidentDetail>($"/api/admin/incidents/{incident.Id}"))!;
+            Assert.Equal("RESOLVED_FIXED", resolved.Incident.Status);
+            await using var pendingRefund = source.CreateCommand("SELECT amount FROM payment.payments WHERE order_id=@order AND kind='REFUND' AND status='PENDING'");
+            pendingRefund.Parameters.AddWithValue("order", paid.Orders[0].Id);
+            Assert.Equal(350000L, await pendingRefund.ExecuteScalarAsync());
             return;
         }
         foreach (var evt in new[] { "SENT", "ACK", "OPENED", "CLOSED" })

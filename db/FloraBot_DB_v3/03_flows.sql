@@ -1167,8 +1167,9 @@ BEGIN
   SELECT * INTO d FROM ordering.disputes WHERE id = p_dispute AND kind IN ('DEVICE_FAULT','DISPENSE_FAILED') FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Sự cố % không tồn tại', p_dispute; END IF;
   IF d.status <> 'OPEN' THEN RAISE EXCEPTION 'Sự cố đã đóng (%)', d.status; END IF;
-  IF d.kind = 'DISPENSE_FAILED' AND EXISTS (SELECT 1 FROM payment.payments WHERE order_id = d.order_id AND kind = 'REFUND' AND status = 'PENDING') THEN
-    RAISE EXCEPTION 'Phải chi hoàn cho khách (confirm_refund) trước khi đóng sự cố nhả hàng'; END IF;
+  -- Việc khắc phục kỹ thuật và chi hoàn là hai tiến trình độc lập.
+  -- Sự cố vẫn phải được nghiệm thu để đưa ô tủ về trạng thái hoạt động;
+  -- khoản hoàn, nếu có, tiếp tục ở trạng thái PENDING cho tới khi Admin chi trả.
   IF d.slot_id IS NOT NULL THEN
     SELECT * INTO s FROM kiosk_ops.slots WHERE id = d.slot_id FOR UPDATE;
     IF s.status = 'FAULT' THEN
@@ -1183,7 +1184,9 @@ BEGIN
     END IF;
   END IF;
   UPDATE ordering.disputes SET status = 'RESOLVED_FIXED', decision = p_note, decided_by = p_admin, resolved_at = v_now WHERE id = d.id;
-  PERFORM flow.audit(p_admin, 'DEVICE_FAULT_RESOLVED', 'disputes', d.id, jsonb_build_object('note', p_note));
+  PERFORM flow.audit(p_admin, 'DEVICE_FAULT_RESOLVED', 'disputes', d.id,
+    jsonb_build_object('note', p_note, 'refundPending', EXISTS(
+      SELECT 1 FROM payment.payments WHERE order_id=d.order_id AND kind='REFUND' AND status='PENDING')));
 END $$;
 
 -- ===================== 8. Rút tiền =====================
