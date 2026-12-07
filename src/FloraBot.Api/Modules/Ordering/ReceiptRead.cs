@@ -1,10 +1,15 @@
 using System.Data;
+using System.Text.Json;
+using DotNetCore.CAP;
+using FloraBot.Api.Infrastructure;
+using FloraBot.Api.Modules.Notify;
 using FloraBot.Api.Modules.Payment;
 using Npgsql;
 
 namespace FloraBot.Api.Modules.Ordering;
 
 public sealed record ReceiptLookupRequest(Guid OrderId, string TrackingToken);
+public sealed record ReceiptPickupRequest(string TrackingToken);
 public sealed record ReceiptItem(string Name, int Quantity, long UnitPrice, long Total, string Status);
 public sealed record ReceiptResponse(Guid OrderId, string OrderCode, string Status, DateTime CreatedAt,
     long Subtotal, long Discount, long Total, DateTime? CompletedAt, DateTime? DisputeDeadline,
@@ -71,5 +76,52 @@ public static class ReceiptRead
                 complaint, status == "COMPLETED" && !complaint && deadline.HasValue && now <= deadline.Value,
                 bankProvided, refunds, items));
         }).AllowAnonymous().RequireRateLimiting("receipt").Produces<ReceiptResponse>();
+
+        app.MapPost("/api/receipts/{orderId:guid}/pickup", async (Guid orderId, ReceiptPickupRequest input,
+            NpgsqlDataSource data, ICapPublisher publisher, HttpContext http, CancellationToken ct) =>
+        {
+            // The QR contains the receipt ID plus its 8-character secret. It is sufficient to
+            // reopen the assigned kiosk, but the kiosk itself is always derived from the order.
+            http.Response.Headers.CacheControl = "no-store";
+            var token = ReceiptAccess.NormalizeToken(input.TrackingToken);
+            if (orderId == Guid.Empty || token is null) return Results.NotFound();
+
+            await using var connection = await data.OpenConnectionAsync(ct);
+            using var outbox = await connection.BeginTransactionAsync(publisher, cancellationToken: ct);
+            var transaction = (NpgsqlTransaction)outbox.DbTransaction!;
+            var watermark = await TransactionChanges.WatermarkAsync(connection, transaction, ct);
+            await using var find = new NpgsqlCommand("""
+                SELECT kiosk_id FROM ordering.orders
+                WHERE id=@order AND tracking_token=@token
+                FOR UPDATE
+                """, connection, transaction);
+            find.Parameters.AddWithValue("order", orderId);
+            find.Parameters.AddWithValue("token", token);
+            var kiosk = await find.ExecuteScalarAsync(ct);
+            if (kiosk is not Guid kioskId) return Results.NotFound();
+
+            try
+            {
+                await using var command = new NpgsqlCommand(
+                    "SELECT flow.request_pickup(@order,@receipt,@kiosk)", connection, transaction);
+                command.Parameters.AddWithValue("order", orderId);
+                command.Parameters.AddWithValue("receipt", token);
+                command.Parameters.AddWithValue("kiosk", kioskId);
+                var result = await command.ExecuteScalarAsync(ct);
+                if (result is not Guid commandId)
+                    return Results.Problem(statusCode: StatusCodes.Status409Conflict,
+                        title: "Chưa thể mở ô nhận hoa", detail: "Không thể gửi lệnh mở cửa. Vui lòng thử lại sau.");
+
+                await DomainChanges.PublishAsync(connection, transaction, publisher, watermark, ct);
+                await outbox.CommitAsync(ct);
+                return Results.Ok(new FlowResult(JsonSerializer.SerializeToElement(commandId)));
+            }
+            catch (PostgresException error)
+            {
+                return PickupRejection.FromDatabase("request_pickup", error.SqlState, error.MessageText)
+                    ?? Results.Problem(statusCode: StatusCodes.Status409Conflict,
+                        title: "Chưa thể mở ô nhận hoa", detail: error.MessageText);
+            }
+        }).AllowAnonymous().RequireRateLimiting("receipt").Produces<FlowResult>();
     }
 }
