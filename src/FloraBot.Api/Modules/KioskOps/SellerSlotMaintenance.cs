@@ -342,7 +342,28 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
                 quality.Parameters.AddWithValue("actor", actorId);
                 qualityReplacementLoad = await quality.ExecuteScalarAsync(ct) is not null;
             }
-            if (auth.Slot.Zone != "WALK_IN" && !qualityReplacementLoad)
+            var expiredPreorderRetrieval = false;
+            if (auth.Slot.Zone == "PREORDER" && action == MaintenanceAction.Remove && auth.Slot.BouquetId is { } retrievalBouquet)
+            {
+                await using var retrieval = new NpgsqlCommand("""
+                    SELECT 1
+                    FROM ordering.preorder_retrievals r
+                    JOIN kiosk_ops.staff_inventory_tasks i ON i.task_id=r.task_id
+                    JOIN kiosk_ops.staff_tasks t ON t.id=r.task_id
+                    WHERE r.task_id=@task AND r.kiosk_id=@kiosk AND r.slot_id=@slot AND r.bouquet_id=@bouquet
+                      AND r.state='ASSIGNED' AND i.action='REMOVE' AND i.expected_bouquet_id=@bouquet
+                      AND t.assignee_id=@actor AND t.seller_id=@seller AND t.status='IN_PROGRESS'
+                    FOR SHARE OF r,i,t
+                    """, connection, transaction);
+                retrieval.Parameters.AddWithValue("task", input.Id);
+                retrieval.Parameters.AddWithValue("kiosk", kioskId);
+                retrieval.Parameters.AddWithValue("slot", slotId);
+                retrieval.Parameters.AddWithValue("bouquet", retrievalBouquet);
+                retrieval.Parameters.AddWithValue("actor", actorId);
+                retrieval.Parameters.AddWithValue("seller", sellerId);
+                expiredPreorderRetrieval = await retrieval.ExecuteScalarAsync(ct) is not null;
+            }
+            if (auth.Slot.Zone != "WALK_IN" && !qualityReplacementLoad && !expiredPreorderRetrieval)
                 return Results.Problem(statusCode: 409, detail: "Quy trình bảo trì tự phục vụ chỉ áp dụng cho ô vùng WALK_IN.");
 
             // Idempotency recheck under slot lock
@@ -421,7 +442,8 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
                 return Results.Problem(statusCode: 409, detail: "Ô đang được giữ cho đơn hàng khác.");
 
             // Check active customer orders: scope strictly to current bouquet for Remove/Replace; historical completed sales do not block Load
-            if (action is MaintenanceAction.Remove or MaintenanceAction.Replace && auth.Slot.BouquetId is { } bId)
+            if (!expiredPreorderRetrieval &&
+                action is MaintenanceAction.Remove or MaintenanceAction.Replace && auth.Slot.BouquetId is { } bId)
             {
                 await using var orderCheck = new NpgsqlCommand("SELECT 1 WHERE flow.check_bouquet_active_order(@bouquet) IS NOT NULL", connection, transaction);
                 orderCheck.Parameters.AddWithValue("bouquet", bId);
@@ -524,7 +546,8 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
                 IsShopActive: isShopAuthorized,
                 IsProductOwnedBySeller: productOwned,
                 RowVersion: auth.Slot.RowVersion,
-                IsQualityReplacementLoad: qualityReplacementLoad);
+                IsQualityReplacementLoad: qualityReplacementLoad,
+                IsExpiredPreorderRetrieval: expiredPreorderRetrieval);
 
             var valResult = SlotMaintenancePolicy.ValidateInitialSession(context, action, now);
             if (!valResult.Allowed)
@@ -1649,13 +1672,19 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
                 restoreStatus.Parameters.AddWithValue("slot", s.SlotId);
                 await restoreStatus.ExecuteNonQueryAsync(ct);
 
-                await using var removeCall = new NpgsqlCommand("SELECT flow.seller_remove_slot_bouquet(@kiosk, @slot, @actor, @bouquet, @reason, true)", connection, transaction);
+                await using var removeCall = new NpgsqlCommand("SELECT flow.complete_preorder_retrieval(@task,@kiosk,@slot,@actor,@bouquet,@reason)", connection, transaction);
+                removeCall.Parameters.AddWithValue("task", s.Id);
                 removeCall.Parameters.AddWithValue("kiosk", s.KioskId);
                 removeCall.Parameters.AddWithValue("slot", s.SlotId);
                 removeCall.Parameters.AddWithValue("actor", s.ActorId);
                 removeCall.Parameters.AddWithValue("bouquet", s.OldBouquetId!.Value);
                 removeCall.Parameters.AddWithValue("reason", s.Reason);
-                await removeCall.ExecuteNonQueryAsync(ct);
+                var completedRetrieval = await removeCall.ExecuteScalarAsync(ct) is true;
+                if (!completedRetrieval)
+                {
+                    removeCall.CommandText = "SELECT flow.seller_remove_slot_bouquet(@kiosk,@slot,@actor,@bouquet,@reason,true)";
+                    await removeCall.ExecuteNonQueryAsync(ct);
+                }
             }
             else // Load or Replace loading completion
             {

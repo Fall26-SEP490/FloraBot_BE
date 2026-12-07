@@ -363,6 +363,7 @@ app.MapSellerShopProfile();
 app.MapMembers();
 app.MapWebOrders();
 app.MapStaffPreorders();
+app.MapPreorderRetrievals();
 app.MapPreorderPickupOtp();
 app.MapCustomerSellerChat();
 app.MapSellerStaffChat();
