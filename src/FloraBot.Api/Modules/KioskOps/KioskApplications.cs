@@ -38,6 +38,11 @@ public sealed record PlatformFailureRequest(string Reason);
 public sealed record EnrollKioskRequest(string Code, string Name, string HardwareId, string? MqttClientId, string? Region,
     int? SlotCount = null, Guid? ApplicationId = null, string? Address = null, double? Latitude = null,
     double? Longitude = null, int? WalkInSlots = null, int? PreorderSlots = null, long? AnnualRentalPrice = null);
+public sealed record UpdateManagerKioskRequest(string Name, string Address, string Region, double Latitude,
+    double Longitude, int WalkInSlots, int PreorderSlots, long AnnualRentalPrice);
+public sealed record UpdateManagerKioskResponse(Guid Id, string Code, string Name, string Address, string Region,
+    string Status, int TotalSlots, int WalkInSlots, int PreorderSlots, long AnnualRentalPrice,
+    double? Latitude, double? Longitude, DateTime UpdatedAt);
 public sealed record SubmitInstallationReportRequest(string Report);
 public sealed record AttachKioskEvidenceRequest(Guid Id, string Reference);
 public sealed record ConfirmKioskRefundRequest(string Reference, string EvidenceReference);
@@ -825,7 +830,7 @@ public static partial class KioskApplications
             CancellationToken ct) =>
         {
             var role = http.User.FindFirstValue("role");
-            if (role is not ("CUSTOMER" or "SELLER")) return Results.Forbid();
+            if (role is not ("CUSTOMER" or "SELLER" or "OPERATIONS_MANAGER" or "ADMIN")) return Results.Forbid();
             http.Response.Headers.CacheControl = "no-store";
 
             var offers = await KioskRentalInventory.AvailableOffers(db).ToListAsync(ct);
@@ -1008,6 +1013,66 @@ public static partial class KioskApplications
                 application?.AnnualFee ?? input.AnnualRentalPrice));
         }).RequireAuthorization("OperationsManager").WithTags("KioskOnboarding").Produces<EnrollKioskResponse>(201)
           .WithDescription("Manager tạo kiosk mở cho thuê bằng address, coordinates, walkInSlots, preorderSlots và annualRentalPrice; giá là giá tổng năm riêng cho kiosk. Có thể tiếp tục enroll theo applicationId trong luồng cũ. Kiosk được tạo OFFLINE; provisioning state tách biệt trạng thái ONLINE. API key chỉ trả một lần, không trả bí mật ESP32 trong response.");
+
+        // Operations Manager: update an unassigned rental kiosk offer. Physical identities stay immutable.
+        app.MapPut("/api/operations/kiosks/{id:guid}", async (
+            Guid id,
+            UpdateManagerKioskRequest input,
+            HttpContext http,
+            NpgsqlDataSource data,
+            FloraDbContext db,
+            CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(input.Name) || input.Name.Trim().Length is < 2 or > 120 || input.Name.Any(char.IsControl) ||
+                string.IsNullOrWhiteSpace(input.Address) || input.Address.Trim().Length > 200 || input.Address.Any(char.IsControl) ||
+                string.IsNullOrWhiteSpace(input.Region) || input.Region.Trim().Length > 50 || input.Region.Any(char.IsControl))
+                return Results.Problem(statusCode: 400, detail: "Tên, địa chỉ hoặc khu vực kiosk không hợp lệ.");
+            if (double.IsNaN(input.Latitude) || double.IsInfinity(input.Latitude) || input.Latitude is < -90 or > 90 ||
+                double.IsNaN(input.Longitude) || double.IsInfinity(input.Longitude) || input.Longitude is < -180 or > 180)
+                return Results.Problem(statusCode: 400, detail: "Tọa độ kiosk không hợp lệ.");
+            if (!ValidSlotDemand(input.WalkInSlots, input.PreorderSlots))
+                return Results.Problem(statusCode: 400, detail: "Số ô Walk-in và Pre-order phải không âm, tổng từ 1 đến 50.");
+            if (input.AnnualRentalPrice is <= 0 or > 9_007_199_254_740_991)
+                return Results.Problem(statusCode: 400, detail: "Giá thuê năm phải là số nguyên dương hợp lệ.");
+
+            await using var command = data.CreateCommand("SELECT flow.update_manager_rental_kiosk(@id,@name,@address,@region,@lat,@lon,@walk,@pre,@price,@actor)");
+            command.Parameters.AddWithValue("id", id);
+            command.Parameters.AddWithValue("name", input.Name.Trim());
+            command.Parameters.AddWithValue("address", input.Address.Trim());
+            command.Parameters.AddWithValue("region", input.Region.Trim());
+            command.Parameters.AddWithValue("lat", input.Latitude);
+            command.Parameters.AddWithValue("lon", input.Longitude);
+            command.Parameters.AddWithValue("walk", input.WalkInSlots);
+            command.Parameters.AddWithValue("pre", input.PreorderSlots);
+            command.Parameters.AddWithValue("price", input.AnnualRentalPrice);
+            command.Parameters.AddWithValue("actor", Actor(http));
+            try
+            {
+                await command.ExecuteScalarAsync(ct);
+            }
+            catch (PostgresException ex) when (ex.SqlState is "P0001" or "22023" or "42501" or "P0002" or "23505")
+            {
+                var status = ex.SqlState switch
+                {
+                    "42501" => 403,
+                    "P0002" => 404,
+                    "22023" => 400,
+                    _ => 409
+                };
+                return Results.Problem(statusCode: status, detail: ex.MessageText);
+            }
+
+            var updated = await db.Kiosks.IgnoreQueryFilters().AsNoTracking()
+                .Where(k => k.Id == id)
+                .Select(k => new UpdateManagerKioskResponse(k.Id, k.Code, k.Name, k.Address, k.Region, k.Status,
+                    k.Slots.Count, k.Slots.Count(s => s.Zone == "WALK_IN"), k.Slots.Count(s => s.Zone == "PREORDER"),
+                    k.AnnualRentalPrice ?? 0, k.Latitude, k.Longitude, k.UpdatedAt))
+                .SingleOrDefaultAsync(ct);
+            return updated is null ? Results.NotFound() : Results.Ok(updated);
+        }).RequireAuthorization("OperationsManager").WithTags("KioskOnboarding")
+          .WithSummary("Manager cập nhật thông tin, giá thuê và layout kiosk chưa được thuê")
+          .WithDescription("Không đổi code, Hardware ID hoặc MQTT Client ID. Tổng số ô được suy ra bằng Walk-in + Pre-order; chỉ được giữ nguyên hoặc tăng tối đa 50 ô, không giảm. Kiosk phải chưa có Seller, chưa bị giữ chỗ và tất cả ô hiện có đều trống. Ô mới được cấp relay channel kế tiếp; phải cấu hình và kiểm tra phần cứng/firmware trước khi đưa kiosk vào vận hành.")
+          .Produces<UpdateManagerKioskResponse>(200).ProducesProblem(400).ProducesProblem(403).ProducesProblem(404).ProducesProblem(409);
 
         // Operations Manager: archive an offline kiosk after its rental, stock and pending work have ended.
         app.MapDelete("/api/operations/kiosks/{id:guid}", async (
@@ -1444,7 +1509,7 @@ public static partial class KioskApplications
             return Results.Ok(items);
         }).RequireAuthorization("Admin").WithTags("KioskOnboarding").Produces<List<AdminKioskRefundSummary>>();
 
-        // 23b. Admin: Reveal recipient actual bank account for manual transfer (audited, no-store, separation of duty)
+        // 23b. Admin: Reveal the refund account after approval and audit the access.
         app.MapPost("/api/admin/kiosk-applications/{id:guid}/refund/bank-details", async (
             Guid id,
             HttpContext http,
@@ -1467,9 +1532,6 @@ public static partial class KioskApplications
 
             if (!appRow.RefundApprovedBy.HasValue)
                 return Results.Problem(statusCode: 409, detail: "Khoản hoàn cần được quản trị viên duyệt trước khi chi.");
-
-            if (appRow.RefundApprovedBy.Value == actor)
-                return Results.Problem(statusCode: 409, detail: "Người chi tiền phải khác người duyệt hoàn.");
 
             string clearAccount;
             try

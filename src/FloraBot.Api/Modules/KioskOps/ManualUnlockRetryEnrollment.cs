@@ -88,8 +88,8 @@ public static class ManualUnlockRetryEnrollment
                     relay = Convert.ToInt32(res);
                 }
 
-                if (relay is < 0 or > 3)
-                    return Results.Problem(statusCode: 400, detail: "Kênh relay của ô không hợp lệ (phải từ 0 đến 3).");
+                if (relay is < 0 or > 63)
+                    return Results.Problem(statusCode: 400, detail: "Kênh relay của ô không hợp lệ (phải từ 0 đến 63).");
 
                 // Capability check: exact mapping (kiosk_id + relay_channel)
                 bool capExists = false;

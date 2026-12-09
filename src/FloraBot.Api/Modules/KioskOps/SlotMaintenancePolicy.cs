@@ -167,8 +167,9 @@ public static class SlotMaintenancePolicy
         if (observation is null) { denialReason = "TelemetryMissing"; return false; }
         if (!observation.CapabilityEnabled) { denialReason = "SensorCapabilityDisabled"; return false; }
         if (!observation.Installed) { denialReason = "SensorNotInstalled"; return false; }
-        if (relayChannel is < 0 or > 3) { denialReason = "InvalidRelayChannel"; return false; }
-        if (observation.States is not { Length: 4 } || !observation.States.All(s => s is >= -1 and <= 1))
+        if (relayChannel is < 0 or > 63) { denialReason = "InvalidRelayChannel"; return false; }
+        if (observation.States is not { Length: >= 4 and <= 64 } || relayChannel >= observation.States.Length
+            || !observation.States.All(s => s is >= -1 and <= 1))
         {
             denialReason = "MalformedSensorStates"; return false;
         }
