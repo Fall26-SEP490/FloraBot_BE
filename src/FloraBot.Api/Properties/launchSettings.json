@@ -8,7 +8,6 @@
       "applicationUrl": "http://localhost:5003",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development",
-        "DATABASE_URL": "Host=localhost;Port=55436;Database=florabot;Username=florabot;Password=local-florabot-only",
         "VALKEY_URL": "localhost:56379",
         "RABBITMQ_HOST": "localhost",
         "RABBITMQ_PORT": "55672",
@@ -23,7 +22,6 @@
       "applicationUrl": "https://localhost:7070;http://localhost:5003",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development",
-        "DATABASE_URL": "Host=localhost;Port=55436;Database=florabot;Username=florabot;Password=local-florabot-only",
         "VALKEY_URL": "localhost:56379",
         "RABBITMQ_HOST": "localhost",
         "RABBITMQ_PORT": "55672",

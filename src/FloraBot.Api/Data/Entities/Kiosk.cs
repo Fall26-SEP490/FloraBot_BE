@@ -28,6 +28,8 @@ public partial class Kiosk
     public string? ApiKeyHash { get; set; }
     public Guid? RequestedApplicationId { get; set; }
 
+    public long? AnnualRentalPrice { get; set; }
+
     public double? Latitude { get; set; }
 
     public double? Longitude { get; set; }
