@@ -361,6 +361,7 @@ public partial class FloraDbContext : DbContext
             entity.Property(e => e.Address).HasColumnName("address");
             entity.Property(e => e.ApiKeyHash).HasColumnName("api_key_hash");
             entity.Property(e => e.RequestedApplicationId).HasColumnName("requested_application_id");
+            entity.Property(e => e.AnnualRentalPrice).HasColumnName("annual_rental_price");
             entity.Property(e => e.Code).HasColumnName("code");
             entity.Property(e => e.CreatedAt)
                 .HasDefaultValueSql("app_now()")
