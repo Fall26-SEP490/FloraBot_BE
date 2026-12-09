@@ -67,8 +67,15 @@ public sealed partial class SlotMaintenanceService
         JOIN kiosk_ops.manager_kiosks m ON m.kiosk_id=ms.kiosk_id AND m.manager_id=@manager
         JOIN identity.users u ON u.id=m.manager_id AND u.role='OPERATIONS_MANAGER' AND u.status='ACTIVE'
         WHERE s.current_seller_id=ms.seller_id AND s.status='LOCKED'
-          AND (s.zone='WALK_IN' OR (s.zone='PREORDER' AND ms.action='LOAD' AND EXISTS (
-            SELECT 1 FROM kiosk_ops.quality_replacements r WHERE r.task_id=ms.id AND r.slot_id=s.id AND r.product_id=ms.new_product_id)))
+          AND (s.zone='WALK_IN'
+            OR (s.zone='PREORDER' AND ms.action='LOAD' AND EXISTS (
+              SELECT 1 FROM kiosk_ops.quality_replacements r
+              WHERE r.task_id=ms.id AND r.slot_id=s.id AND r.product_id=ms.new_product_id))
+            OR (s.zone='PREORDER' AND ms.action='REMOVE' AND EXISTS (
+              SELECT 1 FROM ordering.preorder_retrievals r
+              WHERE r.kiosk_id=ms.kiosk_id AND r.slot_id=ms.slot_id
+                AND (r.self_session_id=ms.id OR r.task_id=ms.id)
+                AND r.state IN ('SELF_ASSIGNED','ASSIGNED'))))
           AND ms.stage NOT IN ('Completed','Recovered') AND ms.expires_at<=clock_timestamp()
         """;
 
@@ -161,10 +168,38 @@ public sealed partial class SlotMaintenanceService
                 quality.Parameters.Add("product", NpgsqlTypes.NpgsqlDbType.Uuid).Value = (object?)session.NewProductId ?? DBNull.Value;
                 qualityPreorder = await quality.ExecuteScalarAsync(ct) is not null;
             }
+            Guid? preorderRetrievalRequestId = null;
+            Guid? preorderRetrievalTaskId = null;
+            if (auth.Slot.Zone == "PREORDER" && session.Action == "REMOVE" && auth.Slot.BouquetId is { } retrievalBouquetId)
+            {
+                await using var retrieval = new NpgsqlCommand("""
+                    SELECT r.request_id,r.task_id
+                    FROM ordering.preorder_retrievals r
+                    WHERE r.kiosk_id=@kiosk AND r.slot_id=@slot AND r.bouquet_id=@retrievalBouquet
+                      AND ((r.state='SELF_ASSIGNED' AND r.self_session_id=@session)
+                        OR (r.state='ASSIGNED' AND r.task_id=@session AND EXISTS (
+                          SELECT 1 FROM kiosk_ops.staff_tasks t
+                          JOIN kiosk_ops.staff_inventory_tasks i ON i.task_id=t.id
+                          WHERE t.id=r.task_id AND t.kind='DELIVERY' AND t.status='IN_PROGRESS'
+                            AND i.action='REMOVE' AND i.expected_bouquet_id=r.bouquet_id)))
+                    FOR UPDATE OF r
+                    """, connection, transaction);
+                retrieval.Parameters.AddWithValue("kiosk", kioskId);
+                retrieval.Parameters.AddWithValue("slot", slotId);
+                retrieval.Parameters.AddWithValue("retrievalBouquet", retrievalBouquetId);
+                retrieval.Parameters.AddWithValue("session", sessionId);
+                await using var reader = await retrieval.ExecuteReaderAsync(ct);
+                if (await reader.ReadAsync(ct))
+                {
+                    preorderRetrievalRequestId = reader.GetGuid(0);
+                    preorderRetrievalTaskId = reader.IsDBNull(1) ? null : reader.GetGuid(1);
+                }
+            }
+            var preorderRetrieval = preorderRetrievalRequestId.HasValue;
             if (session.Stage is "Completed" or "Recovered" || session.ExpiresAt > DateTime.UtcNow
-                || auth.Slot.Status != "LOCKED" || (auth.Slot.Zone != "WALK_IN" && !qualityPreorder)
+                || auth.Slot.Status != "LOCKED" || (auth.Slot.Zone != "WALK_IN" && !qualityPreorder && !preorderRetrieval)
                 || auth.Slot.HoldOrderId.HasValue || auth.Slot.HoldUntil.HasValue)
-                return Results.Problem(statusCode: 409, detail: "Chỉ khôi phục ô Walk-in đang khóa bởi phiên hết hạn và không giữ đơn.");
+                return Results.Problem(statusCode: 409, detail: "Chỉ khôi phục phiên đã hết hạn trên ô đang khóa, không có đơn giữ chỗ và còn đúng tác vụ đang xử lý.");
 
             var bouquetId = auth.Slot.BouquetId;
             var hasFlower = input.ObservedContents == "ORIGINAL_BOUQUET";
@@ -198,7 +233,7 @@ public sealed partial class SlotMaintenanceService
                     """;
                 command.Parameters.AddWithValue("sellerActive", auth.Seller.Status == "ACTIVE");
                 await using var reader = await command.ExecuteReaderAsync(ct);
-                if (!await reader.ReadAsync(ct) || reader.GetBoolean(2)
+                if (!await reader.ReadAsync(ct) || (reader.GetBoolean(2) && !preorderRetrieval)
                     || reader.GetString(0) is "HELD" or "PICKED_UP" or "RETURNED")
                     return Results.Problem(statusCode: 409, detail: "Bó hoa đang gắn với đơn hoặc có trạng thái chưa thể khôi phục.");
                 bouquetStatus = reader.GetString(0);
@@ -234,7 +269,9 @@ public sealed partial class SlotMaintenanceService
                     DateTimeOffset.UtcNow, out _) || observation.States![auth.Slot.RelayChannel] != (hasFlower ? 1 : 0))
                 return Results.Problem(statusCode: 409, detail: "Cảm biến hoa chưa có dữ liệu mới hoặc không khớp với kiểm tra tại tủ.");
 
-            var slotStatus = !hasFlower ? "RENTED_EMPTY"
+            var slotStatus = preorderRetrieval
+                ? hasFlower ? "PENDING_REMOVAL" : "RENTED_EMPTY"
+                : !hasFlower ? "RENTED_EMPTY"
                 : bouquetStatus == "STOCKED" && sellable && session.PreviousSlotStatus == "STOCKED"
                     ? "STOCKED" : "PENDING_REMOVAL";
             var watermark = await TransactionChanges.WatermarkAsync(connection, transaction, ct);
@@ -242,6 +279,8 @@ public sealed partial class SlotMaintenanceService
             command.Parameters.AddWithValue("hasFlower", hasFlower);
             command.Parameters.AddWithValue("reason", reason!);
             command.Parameters.AddWithValue("observed", input.ObservedContents!);
+            command.Parameters.Add("preorderRequest", NpgsqlDbType.Uuid).Value = (object?)preorderRetrievalRequestId ?? DBNull.Value;
+            command.Parameters.Add("preorderTask", NpgsqlDbType.Uuid).Value = (object?)preorderRetrievalTaskId ?? DBNull.Value;
             command.CommandText = """
                 UPDATE kiosk_ops.unlock_tokens SET status='REVOKED'
                 WHERE slot_id=@slot AND purpose='SELLER_ACCESS' AND status IN ('ISSUED','SENT','ACKED');
@@ -254,6 +293,23 @@ public sealed partial class SlotMaintenanceService
                 SELECT @bouquet,@slot,'RETURN_SELLER',@manager,@reason WHERE @bouquet IS NOT NULL AND NOT @hasFlower;
                 UPDATE kiosk_ops.slots SET status=@status, bouquet_id=CASE WHEN @hasFlower THEN bouquet_id ELSE NULL END,
                     row_version=row_version+1, updated_at=clock_timestamp() WHERE id=@slot;
+                UPDATE kiosk_ops.staff_tasks SET status='CANCELLED',
+                    report=concat_ws(' · ',NULLIF(report,''),'Quản lý đã khôi phục phiên thu hồi sau khi kiểm tra ô.'),
+                    version=version+1,updated_at=public.app_now()
+                WHERE id=@preorderTask AND @preorderTask IS NOT NULL AND status='IN_PROGRESS';
+                SELECT flow.audit(@manager,'PREORDER_RETRIEVAL_TASK_RECOVERED','staff_tasks',@preorderTask,
+                    jsonb_build_object('requestId',@preorderRequest,'hasFlower',@hasFlower,'reason',@reason))
+                WHERE @preorderTask IS NOT NULL;
+                UPDATE ordering.preorder_retrievals SET
+                    state=CASE WHEN @hasFlower THEN 'PENDING_ASSIGNMENT' ELSE 'REMOVED_FROM_KIOSK' END,
+                    task_id=NULL,self_actor_id=NULL,self_session_id=NULL,
+                    retrieved_at=CASE WHEN @hasFlower THEN NULL ELSE public.app_now() END
+                WHERE request_id=@preorderRequest AND @preorderRequest IS NOT NULL;
+                UPDATE ordering.web_requests SET state='RETRIEVAL_PENDING',updated_at=public.app_now()
+                WHERE id=@preorderRequest AND @preorderRequest IS NOT NULL AND NOT @hasFlower;
+                SELECT flow.audit(@manager,'PREORDER_RETRIEVAL_SESSION_RECOVERED','web_requests',@preorderRequest,
+                    jsonb_build_object('sessionId',@session,'hasFlower',@hasFlower,'slotStatus',@status,'reason',@reason))
+                WHERE @preorderRequest IS NOT NULL;
                 UPDATE kiosk_ops.slot_maintenance_sessions SET stage='Recovered', substate=NULL,
                     row_version=row_version+1, updated_at=clock_timestamp() WHERE id=@session;
                 SELECT flow.audit(@manager,'SLOT_MAINTENANCE_RECOVERED','slots',@slot,
