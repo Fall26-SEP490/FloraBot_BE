@@ -67,8 +67,15 @@ public sealed partial class SlotMaintenanceService
         JOIN kiosk_ops.manager_kiosks m ON m.kiosk_id=ms.kiosk_id AND m.manager_id=@manager
         JOIN identity.users u ON u.id=m.manager_id AND u.role='OPERATIONS_MANAGER' AND u.status='ACTIVE'
         WHERE s.current_seller_id=ms.seller_id AND s.status='LOCKED'
-          AND (s.zone='WALK_IN' OR (s.zone='PREORDER' AND ms.action='LOAD' AND EXISTS (
-            SELECT 1 FROM kiosk_ops.quality_replacements r WHERE r.task_id=ms.id AND r.slot_id=s.id AND r.product_id=ms.new_product_id)))
+          AND (s.zone='WALK_IN'
+            OR (s.zone='PREORDER' AND ms.action='LOAD' AND EXISTS (
+              SELECT 1 FROM kiosk_ops.quality_replacements r
+              WHERE r.task_id=ms.id AND r.slot_id=s.id AND r.product_id=ms.new_product_id))
+            OR (s.zone='PREORDER' AND ms.action='REMOVE' AND EXISTS (
+              SELECT 1 FROM ordering.preorder_retrievals r
+              WHERE r.kiosk_id=ms.kiosk_id AND r.slot_id=ms.slot_id
+                AND (r.self_session_id=ms.id OR r.task_id=ms.id)
+                AND r.state IN ('SELF_ASSIGNED','ASSIGNED'))))
           AND ms.stage NOT IN ('Completed','Recovered') AND ms.expires_at<=clock_timestamp()
         """;
 
