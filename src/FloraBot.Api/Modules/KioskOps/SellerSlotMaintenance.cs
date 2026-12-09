@@ -1136,6 +1136,53 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
 
             var reasonTrim = reason.Trim();
             var now = DateTimeOffset.UtcNow;
+            // A Seller's report during flower removal/replacement must also enter
+            // the Manager's incident queue. Keep the flower task Seller-owned;
+            // this DEVICE_FAULT only tracks the kiosk/door problem and must not
+            // invoke dispense_failed or create a refund.
+            var incidentReason = $"Seller báo lỗi khi {(s.Action == "REMOVE" ? "thu hồi hoa" : s.Action == "REPLACE" ? "thay hoa" : "nạp hoa")}: {reasonTrim}";
+            Guid incidentId;
+            await using (var existingIncident = new NpgsqlCommand("""
+                SELECT incident_id FROM kiosk_ops.slot_maintenance_incidents
+                WHERE session_id=@session FOR UPDATE
+                """, connection, transaction))
+            {
+                existingIncident.Parameters.AddWithValue("session", sessionId);
+                var existing = await existingIncident.ExecuteScalarAsync(ct);
+                if (existing is Guid id)
+                {
+                    incidentId = id;
+                    await using var updateIncident = new NpgsqlCommand("""
+                        UPDATE ordering.disputes SET reason=@reason, updated_at=CURRENT_TIMESTAMP
+                        WHERE id=@incident AND kind='DEVICE_FAULT' AND status='OPEN'
+                        """, connection, transaction);
+                    updateIncident.Parameters.AddWithValue("reason", incidentReason);
+                    updateIncident.Parameters.AddWithValue("incident", incidentId);
+                    await updateIncident.ExecuteNonQueryAsync(ct);
+                }
+                else
+                {
+                    incidentId = Guid.CreateVersion7();
+                    await using var insertIncident = new NpgsqlCommand("""
+                        INSERT INTO ordering.disputes(id,kind,kiosk_id,slot_id,reason,reported_by)
+                        VALUES(@incident,'DEVICE_FAULT',@kiosk,@slot,@reason,@actor)
+                        """, connection, transaction);
+                    insertIncident.Parameters.AddWithValue("incident", incidentId);
+                    insertIncident.Parameters.AddWithValue("kiosk", kioskId);
+                    insertIncident.Parameters.AddWithValue("slot", slotId);
+                    insertIncident.Parameters.AddWithValue("reason", incidentReason);
+                    insertIncident.Parameters.AddWithValue("actor", actorId);
+                    await insertIncident.ExecuteNonQueryAsync(ct);
+                    await using var linkIncident = new NpgsqlCommand("""
+                        INSERT INTO kiosk_ops.slot_maintenance_incidents(session_id,incident_id)
+                        VALUES(@session,@incident)
+                        """, connection, transaction);
+                    linkIncident.Parameters.AddWithValue("session", sessionId);
+                    linkIncident.Parameters.AddWithValue("incident", incidentId);
+                    await linkIncident.ExecuteNonQueryAsync(ct);
+                }
+            }
+
             await using (var updateCmd = new NpgsqlCommand("""
                 UPDATE kiosk_ops.slot_maintenance_sessions
                 SET stage = 'NeedsInspection', latest_inspection_reason = @reason, latest_inspection_at = CURRENT_TIMESTAMP,
