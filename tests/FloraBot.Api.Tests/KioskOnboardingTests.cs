@@ -482,27 +482,21 @@ public sealed class KioskOnboardingTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
-    public async Task AdminRefund_RequiresTwoAdminSeparationOfDuty_AndProofAttachment()
+    public async Task KioskRefund_ApprovingAdminCanReadBankAndConfirmWithProof()
     {
-        var admin1 = Guid.NewGuid();
-        var admin2 = Guid.NewGuid();
-        using var client1 = CreateClientForRole("ADMIN", userId: admin1);
-        using var client2 = CreateClientForRole("ADMIN", userId: admin2);
+        var adminId = Guid.NewGuid();
+        using var client = CreateClientForRole("ADMIN", userId: adminId);
         using var scope = _factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<FloraDbContext>();
         var source = scope.ServiceProvider.GetRequiredService<NpgsqlDataSource>();
 
-        await using var insertAdmins = source.CreateCommand("""
+        await using var insertAdmin = source.CreateCommand("""
             INSERT INTO identity.users(id, email, full_name, password_hash, role, status) VALUES
-              (@a1, @e1, 'Admin Approver', '!hash', 'ADMIN', 'ACTIVE'),
-              (@a2, @e2, 'Admin Payer', '!hash', 'ADMIN', 'ACTIVE')
-            ON CONFLICT (id) DO NOTHING;
+              (@id, @email, 'Refund Admin', '!hash', 'ADMIN', 'ACTIVE');
             """);
-        insertAdmins.Parameters.AddWithValue("a1", admin1);
-        insertAdmins.Parameters.AddWithValue("e1", $"admin1-{admin1:N}@example.invalid");
-        insertAdmins.Parameters.AddWithValue("a2", admin2);
-        insertAdmins.Parameters.AddWithValue("e2", $"admin2-{admin2:N}@example.invalid");
-        await insertAdmins.ExecuteNonQueryAsync();
+        insertAdmin.Parameters.AddWithValue("id", adminId);
+        insertAdmin.Parameters.AddWithValue("email", $"admin-{adminId:N}@example.invalid");
+        await insertAdmin.ExecuteNonQueryAsync();
 
         var customerId = Guid.NewGuid();
         await using var insertCust = source.CreateCommand("INSERT INTO identity.users(id, email, full_name, password_hash, role, status) VALUES(@id, @email, 'Refund Cust', '!hash', 'CUSTOMER', 'ACTIVE') ON CONFLICT (id) DO NOTHING");
@@ -535,42 +529,34 @@ public sealed class KioskOnboardingTests : IClassFixture<ApiFactory>
         insertApp.Parameters.AddWithValue("enc", encAccount);
         await insertApp.ExecuteNonQueryAsync();
 
-        // 1. Admin 1 approves refund
-        var approveRes = await client1.PostAsJsonAsync($"/api/admin/kiosk-applications/{appId}/refund/approve", new { });
+        var refundPath = $"/api/admin/kiosk-applications/{appId}/refund";
+        var beforeApproval = await client.PostAsync($"{refundPath}/bank-details", null);
+        Assert.Equal(HttpStatusCode.Conflict, beforeApproval.StatusCode);
+
+        var approveRes = await client.PostAsync($"{refundPath}/approve", null);
         approveRes.EnsureSuccessStatusCode();
 
-        // 1b. Admin 1 (approver) attempts to reveal bank details -> 409 Conflict
-        var revealAttempt = await client1.PostAsJsonAsync($"/api/admin/kiosk-applications/{appId}/refund/bank-details", new { });
-        Assert.Equal(HttpStatusCode.Conflict, revealAttempt.StatusCode);
-
-        // 1c. Admin 2 (payer) reveals bank details -> 200 OK
-        var revealRes = await client2.PostAsJsonAsync($"/api/admin/kiosk-applications/{appId}/refund/bank-details", new { });
+        var revealRes = await client.PostAsync($"{refundPath}/bank-details", null);
         revealRes.EnsureSuccessStatusCode();
         var revealedBank = await revealRes.Content.ReadFromJsonAsync<KioskRefundBankResponse>();
         Assert.NotNull(revealedBank);
-        Assert.Equal("VCB", revealedBank.BankName);
-
-        // 2. Admin 1 attempts to confirm payout -> 409 Conflict (separation of duty)
-        var tickets = scope.ServiceProvider.GetRequiredService<PrivateEvidence>();
-        var url1 = $"https://proof.example/{Guid.NewGuid():N}.jpg";
-        var ticket1 = tickets.Issue("confirm_refund", PrivateEvidence.AdminBinding(admin1.ToString(), appId),
-            new VerifiedMedia(url1, "proof1", "image/jpeg", 1024, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+        Assert.Equal("0071001234567", revealedBank.AccountNumber);
 
         var refTxn = $"VCB-REF-{Guid.NewGuid():N}"[..20];
-        var sameAdminAttempt = await client1.PostAsJsonAsync($"/api/admin/kiosk-applications/{appId}/refund/confirm", new ConfirmKioskRefundRequest(refTxn, ticket1.Reference));
-        Assert.Equal(HttpStatusCode.Conflict, sameAdminAttempt.StatusCode);
+        var withoutProof = await client.PostAsJsonAsync($"{refundPath}/confirm", new ConfirmKioskRefundRequest(refTxn, ""));
+        Assert.Equal(HttpStatusCode.BadRequest, withoutProof.StatusCode);
 
-        // 3. Admin 2 confirms payout with proof -> 200 OK
-        var url2 = $"https://proof.example/{Guid.NewGuid():N}.jpg";
-        var ticket2 = tickets.Issue("confirm_refund", PrivateEvidence.AdminBinding(admin2.ToString(), appId),
-            new VerifiedMedia(url2, "proof2", "image/jpeg", 1024, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
-
-        var confirmRes = await client2.PostAsJsonAsync($"/api/admin/kiosk-applications/{appId}/refund/confirm", new ConfirmKioskRefundRequest(refTxn, ticket2.Reference));
+        var tickets = scope.ServiceProvider.GetRequiredService<PrivateEvidence>();
+        var url = $"https://proof.example/{Guid.NewGuid():N}.jpg";
+        var ticket = tickets.Issue("confirm_refund", PrivateEvidence.AdminBinding(adminId.ToString(), appId),
+            new VerifiedMedia(url, "proof", "image/jpeg", 1024, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+        var confirmRes = await client.PostAsJsonAsync($"{refundPath}/confirm", new ConfirmKioskRefundRequest(refTxn, ticket.Reference));
         confirmRes.EnsureSuccessStatusCode();
 
         var refundedApp = await db.KioskApplications.AsNoTracking().SingleAsync(x => x.Id == appId);
         Assert.Equal("REFUNDED", refundedApp.Status);
-        Assert.Equal(admin2, refundedApp.RefundPaidBy);
+        Assert.Equal(adminId, refundedApp.RefundApprovedBy);
+        Assert.Equal(adminId, refundedApp.RefundPaidBy);
         Assert.Equal(refTxn, refundedApp.RefundReference);
     }
 

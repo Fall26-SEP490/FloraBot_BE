@@ -1307,8 +1307,8 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
 
             }
 
-            if (relay is < 0 or > 3)
-                return Results.Problem(statusCode: 400, detail: "Kênh relay của ô không nằm trong khoảng 0..3.");
+            if (relay is < 0 or > 63)
+                return Results.Problem(statusCode: 400, detail: "Kênh relay của ô không nằm trong khoảng 0..63.");
 
             await using (var upsert = new NpgsqlCommand("""
                 INSERT INTO kiosk_ops.slot_sensor_capabilities(

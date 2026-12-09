@@ -26,25 +26,43 @@ public static class FlowerPresenceProtocol
     public const string Event = "FLOWER_PRESENCE";
     public static bool Valid(SignedFlowerPresence m) => m.Event == Event
         && DeviceProtocol.ValidHardwareId(m.HardwareId) && m.EventId != Guid.Empty && m.OccurredAt > 0
-        && ValidStates(m.States) && (m.Version switch
+        && (m.Version switch
         {
-            1 => m.DoorStates is null && m.DoorCycles is null && m.DoorCycleTimes is null,
-            2 => ValidStates(m.DoorStates) && m.DoorCycles is { Length: 4 }
+            1 => ValidStates(m.States, 4) && m.DoorStates is null && m.DoorCycles is null && m.DoorCycleTimes is null,
+            2 => ValidStates(m.States, 4) && ValidStates(m.DoorStates, 4) && m.DoorCycles is { Length: 4 }
                 && m.DoorCycles.All(c => c is >= 0 and <= 6)
                 && m.DoorCycleTimes is { Length: 4 }
                 && m.DoorCycleTimes.All(t => t >= 0 && t <= m.OccurredAt / 1000)
                 && m.DoorCycles.Zip(m.DoorCycleTimes).All(x => x.First != 0 || x.Second == 0),
+            3 => ValidStates(m.States, 4, 64) && ValidStates(m.DoorStates, m.States.Length)
+                && m.DoorCycles is { } cycles && cycles.Length == m.States.Length
+                && cycles.All(c => c is >= 0 and <= 6)
+                && m.DoorCycleTimes is { } times && times.Length == m.States.Length
+                && times.All(t => t >= 0 && t <= m.OccurredAt / 1000)
+                && cycles.Zip(times).All(x => x.First != 0 || x.Second == 0),
             _ => false
         });
 
-    private static bool ValidStates(int[]? states) => states is { Length: 4 } && states.All(s => s is >= -1 and <= 1);
+    private static bool ValidStates(int[]? states, int length) =>
+        states is not null && states.Length == length && states.All(s => s is >= -1 and <= 1);
+
+    private static bool ValidStates(int[]? states, int minimumLength, int maximumLength) =>
+        states is not null && states.Length >= minimumLength && states.Length <= maximumLength
+        && states.All(s => s is >= -1 and <= 1);
 
     public static string Canonical(SignedFlowerPresence m)
     {
-        var values = new[] { m.Version == 2 ? "florabot.flower.v2" : "florabot.flower.v1", m.HardwareId,
+        var protocol = m.Version switch
+        {
+            1 => "florabot.flower.v1",
+            2 => "florabot.flower.v2",
+            3 => "florabot.flower.v3",
+            _ => throw new ArgumentException("Invalid flower telemetry version.", nameof(m))
+        };
+        var values = new[] { protocol, m.HardwareId,
             m.EventId.ToString("D"), m.OccurredAt.ToString(CultureInfo.InvariantCulture) }
             .Concat(m.States.Select(s => s.ToString(CultureInfo.InvariantCulture)));
-        if (m.Version == 2)
+        if (m.Version is 2 or 3)
             values = values.Concat(m.DoorStates!.Select(s => s.ToString(CultureInfo.InvariantCulture)))
                 .Concat(m.DoorCycles!.Select(s => s.ToString(CultureInfo.InvariantCulture)))
                 .Concat(m.DoorCycleTimes!.Select(t => t.ToString(CultureInfo.InvariantCulture)));
