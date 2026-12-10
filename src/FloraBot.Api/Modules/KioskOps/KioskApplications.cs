@@ -55,7 +55,8 @@ public sealed record KioskRentalOfferResponse(Guid Id, string Code, string Name,
     double? Latitude, double? Longitude);
 public sealed record ManagerKioskRentalInventoryResponse(Guid Id, string Code, string Name, string Address,
     string Region, string Status, int TotalSlots, int WalkInSlots, int PreorderSlots,
-    long? AnnualRentalPrice, bool AvailableForRent);
+    long? AnnualRentalPrice, bool AvailableForRent, double? Latitude, double? Longitude, bool CanEdit,
+    string RentalStatus);
 public sealed record KioskRefundBankResponse(string BankName, string Holder, string AccountNumber);
 
 public sealed record KioskApplicationResponse(
@@ -796,29 +797,44 @@ public static partial class KioskApplications
 
         app.MapGet("/api/operations/kiosks/rental-inventory", async (
             FloraDbContext db,
-            CancellationToken ct) =>
+            CancellationToken ct,
+            bool includeArchived = false) =>
         {
             var reservedIds = db.KioskApplications.AsNoTracking()
                 .Where(a => a.AssignedKioskId.HasValue &&
                     (a.Status == "AWAITING_PAYMENT" || a.Status == "PAID_REVIEW" || a.Status == "CONFIRMED" ||
-                     a.Status == "SCHEDULED" || a.Status == "INSTALLING" || a.Status == "AWAITING_HANDOVER" || a.Status == "ACTIVE" || a.Status == "REFUND_PENDING"))
+                     a.Status == "SCHEDULED" || a.Status == "INSTALLING" || a.Status == "AWAITING_HANDOVER" || a.Status == "REFUND_PENDING"))
                 .Select(a => a.AssignedKioskId!.Value);
-            var inventory = await db.Kiosks.AsNoTracking().OrderBy(k => k.Code)
+            var activeRentalIds = db.KioskApplications.AsNoTracking()
+                .Where(a => a.AssignedKioskId.HasValue && a.Status == "ACTIVE")
+                .Select(a => a.AssignedKioskId!.Value);
+            var inventory = await db.Kiosks.AsNoTracking().Where(k => includeArchived || k.Status != "DISABLED")
+                .OrderBy(k => k.Status == "DISABLED").ThenBy(k => k.Code)
                 .Select(k => new
                 {
                     k.Id, k.Code, k.Name, k.Address, k.Region, k.Status, k.SellerId, k.AnnualRentalPrice,
+                    k.Latitude, k.Longitude,
                     TotalSlots = k.Slots.Count,
                     WalkInSlots = k.Slots.Count(s => s.Zone == "WALK_IN"),
                     PreorderSlots = k.Slots.Count(s => s.Zone == "PREORDER"),
                     HasUnavailableSlot = k.Slots.Any(s => s.Status != "FREE" || s.CurrentSellerId.HasValue ||
                         s.BouquetId.HasValue || s.HoldUntil.HasValue || s.HoldOrderId.HasValue ||
                         (s.SlotAssignment != null && s.SlotAssignment.Status == "ACTIVE")),
-                    IsReserved = reservedIds.Contains(k.Id)
+                    IsReserved = reservedIds.Contains(k.Id),
+                    HasActiveRental = activeRentalIds.Contains(k.Id)
                 }).ToListAsync(ct);
-            return Results.Ok(inventory.Select(k => new ManagerKioskRentalInventoryResponse(
-                k.Id, k.Code, k.Name, k.Address, k.Region, k.Status, k.TotalSlots, k.WalkInSlots, k.PreorderSlots,
-                k.AnnualRentalPrice, k.SellerId == null && k.Status != "DISABLED" && k.Status != "MAINTENANCE" &&
-                    k.AnnualRentalPrice > 0 && !k.IsReserved && !k.HasUnavailableSlot && k.TotalSlots > 0)).ToList());
+            return Results.Ok(inventory.Select(k =>
+            {
+                var archived = k.Status == "DISABLED";
+                var canManageOffer = !archived && k.SellerId == null &&
+                    !k.IsReserved && !k.HasActiveRental && !k.HasUnavailableSlot;
+                var rentalStatus = archived ? "ARCHIVED" : k.SellerId.HasValue ? "RENTED"
+                    : k.IsReserved ? "RESERVED" : "UNRENTED";
+                return new ManagerKioskRentalInventoryResponse(
+                    k.Id, k.Code, k.Name, k.Address, k.Region, k.Status, k.TotalSlots, k.WalkInSlots, k.PreorderSlots,
+                    k.AnnualRentalPrice, canManageOffer && k.Status != "MAINTENANCE" && k.AnnualRentalPrice > 0 && k.TotalSlots > 0,
+                    k.Latitude, k.Longitude, canManageOffer && k.TotalSlots is >= 1 and <= 50, rentalStatus);
+            }).ToList());
         }).RequireAuthorization("OperationsManager").WithTags("KioskOnboarding")
           .WithSummary("Operations Manager xem danh sách kiosk, layout, giá thuê và khả năng cho thuê")
           .Produces<List<ManagerKioskRentalInventoryResponse>>(200);
