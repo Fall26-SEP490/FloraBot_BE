@@ -56,7 +56,7 @@ public sealed record KioskRentalOfferResponse(Guid Id, string Code, string Name,
 public sealed record ManagerKioskRentalInventoryResponse(Guid Id, string Code, string Name, string Address,
     string Region, string Status, int TotalSlots, int WalkInSlots, int PreorderSlots,
     long? AnnualRentalPrice, bool AvailableForRent, double? Latitude, double? Longitude, bool CanEdit,
-    string RentalStatus, string? ShopName);
+    string RentalStatus);
 public sealed record KioskRefundBankResponse(string BankName, string Holder, string AccountNumber);
 
 public sealed record KioskApplicationResponse(
@@ -814,7 +814,6 @@ public static partial class KioskApplications
                 {
                     k.Id, k.Code, k.Name, k.Address, k.Region, k.Status, k.SellerId, k.AnnualRentalPrice,
                     k.Latitude, k.Longitude,
-                    ShopName = db.Sellers.Where(s => s.Id == k.SellerId).Select(s => s.ShopName).FirstOrDefault(),
                     TotalSlots = k.Slots.Count,
                     WalkInSlots = k.Slots.Count(s => s.Zone == "WALK_IN"),
                     PreorderSlots = k.Slots.Count(s => s.Zone == "PREORDER"),
@@ -834,7 +833,7 @@ public static partial class KioskApplications
                 return new ManagerKioskRentalInventoryResponse(
                     k.Id, k.Code, k.Name, k.Address, k.Region, k.Status, k.TotalSlots, k.WalkInSlots, k.PreorderSlots,
                     k.AnnualRentalPrice, canManageOffer && k.Status != "MAINTENANCE" && k.AnnualRentalPrice > 0 && k.TotalSlots > 0,
-                    k.Latitude, k.Longitude, canManageOffer && k.TotalSlots is >= 1 and <= 50, rentalStatus, k.ShopName);
+                    k.Latitude, k.Longitude, canManageOffer && k.TotalSlots is >= 1 and <= 50, rentalStatus);
             }).ToList());
         }).RequireAuthorization("OperationsManager").WithTags("KioskOnboarding")
           .WithSummary("Operations Manager xem danh sách kiosk, layout, giá thuê và khả năng cho thuê")
