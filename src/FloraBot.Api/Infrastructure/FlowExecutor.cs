@@ -122,11 +122,6 @@ public sealed class FlowExecutor(NpgsqlDataSource dataSource, IDataProtectionPro
             }
             args["p_url"] = JsonSerializer.SerializeToElement(verifiedPhoto.Url);
         }
-        if (name == "set_seller_bank")
-        {
-            var invalid = Modules.Identity.SellerBankInput.Normalize(args);
-            if (invalid is not null) return invalid;
-        }
         if (name == "submit_refund_info")
         {
             var invalid = Modules.Ordering.RefundBankInput.Normalize(args);

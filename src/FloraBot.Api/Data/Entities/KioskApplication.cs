@@ -27,11 +27,21 @@ public partial class KioskApplication
 
     public double Longitude { get; set; }
 
-    public string BankName { get; set; } = null!;
+    public string? BankName { get; set; }
 
-    public string BankHolder { get; set; } = null!;
+    public string? BankHolder { get; set; }
 
-    public string BankAccountNoEnc { get; set; } = null!;
+    public string? BankAccountNoEnc { get; set; }
+
+    public string? RefundBankName { get; set; }
+
+    public string? RefundBankHolder { get; set; }
+
+    public string? RefundBankAccountNoEnc { get; set; }
+
+    public string? RefundContactPhone { get; set; }
+
+    public DateTime? RefundDetailsSubmittedAt { get; set; }
 
     public string Status { get; set; } = null!;
 

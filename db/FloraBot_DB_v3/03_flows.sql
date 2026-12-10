@@ -141,14 +141,6 @@ BEGIN
   RETURN v;
 END $$;
 -- admin duyệt hồ sơ seller (FR-ADM-02): gán gói, tài khoản nhận tiền, giọng thương hiệu cho AI
--- seller tự khai tài khoản nhận tiền (không phải admin nhập hộ); đổi tài khoản có audit, yêu cầu rút đang chờ giữ số cũ (đã chụp)
-CREATE OR REPLACE FUNCTION flow.set_seller_bank(p_seller uuid, p_user uuid, p_bank text, p_account_enc text, p_holder text) RETURNS void LANGUAGE plpgsql AS $$
-BEGIN
-  PERFORM flow.check_seller_user(p_user, p_seller);
-  IF p_bank IS NULL OR p_account_enc IS NULL OR p_holder IS NULL THEN RAISE EXCEPTION 'Thiếu thông tin tài khoản ngân hàng'; END IF;
-  UPDATE identity.sellers SET bank_name = p_bank, bank_account_no_enc = p_account_enc, bank_holder = upper(p_holder) WHERE id = p_seller;
-  PERFORM flow.audit(p_user, 'SELLER_BANK_CHANGED', 'sellers', p_seller, jsonb_build_object('bank', p_bank, 'holder', upper(p_holder)));
-END $$;
 -- admin duyệt hồ sơ (BRD FR-ADM-02): PENDING -> APPROVED, gán gói + giọng thương hiệu; seller trả phí gói (flow.subscribe) mới thành ACTIVE
 CREATE OR REPLACE FUNCTION flow.approve_seller(p_seller uuid, p_admin uuid, p_package uuid, p_tone text DEFAULT NULL, p_now timestamptz DEFAULT NULL)
 RETURNS void LANGUAGE plpgsql AS $$

@@ -398,6 +398,11 @@ public partial class FloraDbContext : DbContext
             entity.Property(e => e.BankName).HasColumnName("bank_name");
             entity.Property(e => e.BankHolder).HasColumnName("bank_holder");
             entity.Property(e => e.BankAccountNoEnc).HasColumnName("bank_account_no_enc");
+            entity.Property(e => e.RefundBankName).HasColumnName("refund_bank_name");
+            entity.Property(e => e.RefundBankHolder).HasColumnName("refund_bank_holder");
+            entity.Property(e => e.RefundBankAccountNoEnc).HasColumnName("refund_bank_account_no_enc");
+            entity.Property(e => e.RefundContactPhone).HasColumnName("refund_contact_phone");
+            entity.Property(e => e.RefundDetailsSubmittedAt).HasColumnName("refund_details_submitted_at");
             entity.Property(e => e.Status).HasDefaultValueSql("'AWAITING_PAYMENT'::text").HasColumnName("status");
             entity.Property(e => e.PackageName).HasColumnName("package_name");
             entity.Property(e => e.AnnualFee).HasColumnName("annual_fee");

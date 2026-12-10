@@ -29,7 +29,17 @@ public sealed record CreateKioskApplicationRequest(
 
 public sealed record CreateAdditionalKioskApplicationRequest(Guid KioskId);
 
-public sealed record CancelKioskApplicationRequest(string? Reason);
+public sealed record CancelKioskApplicationRequest(
+    string? Reason,
+    string? BankName = null,
+    string? BankHolder = null,
+    string? BankAccountNumber = null,
+    string? ContactPhone = null);
+public sealed record SubmitKioskRefundDetailsRequest(
+    string BankName,
+    string BankHolder,
+    string BankAccountNumber,
+    string ContactPhone);
 public sealed record ConfirmKioskApplicationRequest(string Note);
 public sealed record ScheduleKioskApplicationRequest(Guid TechnicianId, DateOnly ScheduledDate, string TimeWindow, Guid KioskId);
 public sealed record ReworkKioskApplicationRequest(string Reason);
@@ -57,7 +67,7 @@ public sealed record ManagerKioskRentalInventoryResponse(Guid Id, string Code, s
     string Region, string Status, int TotalSlots, int WalkInSlots, int PreorderSlots,
     long? AnnualRentalPrice, bool AvailableForRent, double? Latitude, double? Longitude, bool CanEdit,
     string RentalStatus);
-public sealed record KioskRefundBankResponse(string BankName, string Holder, string AccountNumber);
+public sealed record KioskRefundBankResponse(string BankName, string Holder, string AccountNumber, string ContactPhone);
 
 public sealed record KioskApplicationResponse(
     Guid Id,
@@ -72,9 +82,9 @@ public sealed record KioskApplicationResponse(
     string InstallationAddress,
     double Latitude,
     double Longitude,
-    string BankName,
-    string BankHolder,
-    string BankAccountSuffix,
+    string? BankName,
+    string? BankHolder,
+    string? BankAccountSuffix,
     string Status,
     DateTime CreatedAt,
     DateTime UpdatedAt,
@@ -144,9 +154,10 @@ public sealed record AdminKioskRefundSummary(
     Guid Id,
     string ShopName,
     long Amount,
-    string BankName,
-    string BankHolder,
-    string BankAccountSuffix,
+    string? BankName,
+    string? BankHolder,
+    string? BankAccountSuffix,
+    bool HasRefundDestination,
     string? RefundReason,
     string Status,
     Guid? RefundApprovedBy,
@@ -163,6 +174,34 @@ public static partial class KioskApplications
 
     private static Guid Actor(HttpContext http) => Guid.Parse(http.User.FindFirstValue("sub")!);
     private static string TechEvidenceBinding(Guid actor, Guid appId) => $"tech-kiosk:{actor}:{appId}";
+    private static string NormalizeContactPhone(string phone) =>
+        phone.StartsWith("+84", StringComparison.Ordinal) ? "0" + phone[3..] : phone;
+
+    private static IResult? ValidateRefundDestination(
+        string? bankName,
+        string? bankHolder,
+        string? bankAccountNumber,
+        string? contactPhone)
+    {
+        var errors = new Dictionary<string, string[]>();
+        var bank = bankName?.Trim();
+        var holder = bankHolder?.Trim();
+        var account = bankAccountNumber?.Trim();
+        var phone = contactPhone?.Trim();
+
+        if (string.IsNullOrWhiteSpace(bank) || bank.Length > 120 || bank.Any(char.IsControl))
+            errors["bankName"] = ["Tên ngân hàng cần từ 1 đến 120 ký tự và không chứa ký tự điều khiển."];
+        if (string.IsNullOrWhiteSpace(holder) || holder.Length > 120 || holder.Any(char.IsControl))
+            errors["bankHolder"] = ["Tên chủ tài khoản cần từ 1 đến 120 ký tự và không chứa ký tự điều khiển."];
+        if (string.IsNullOrWhiteSpace(account) || !SellerBankInput.ValidAccount(account))
+            errors["bankAccountNumber"] = ["Số tài khoản gồm 4–34 chữ cái hoặc chữ số, không có khoảng trắng."];
+        if (string.IsNullOrWhiteSpace(phone) || !PhoneRegex().IsMatch(phone))
+            errors["contactPhone"] = ["Số điện thoại liên hệ Việt Nam không hợp lệ."];
+
+        return errors.Count == 0
+            ? null
+            : Results.ValidationProblem(errors, detail: "Vui lòng kiểm tra thông tin nhận hoàn tiền.");
+    }
 
     private static async Task<bool> OwnsApplicationAsync(
         FloraDbContext db,
@@ -189,18 +228,30 @@ public static partial class KioskApplications
             && application.SellerId == sellerId;
     }
 
-    private static string MaskAccount(string enc, IDataProtectionProvider protection)
+    private static string? MaskAccount(string? enc, IDataProtectionProvider protection)
     {
+        if (string.IsNullOrWhiteSpace(enc)) return null;
         try
         {
             var clear = protection.CreateProtector("bank-account-v1").Unprotect(enc);
-            if (clear.Length > 4) return clear[^4..];
-            if (clear.Length >= 2) return clear[^2..];
-            return "****";
+            return SellerBankInput.ValidAccount(clear) ? clear[^4..] : null;
         }
         catch (CryptographicException)
         {
-            return "****";
+            return null;
+        }
+    }
+
+    private static bool CanReadProtectedAccount(string? enc, IDataProtectionProvider protection)
+    {
+        if (string.IsNullOrWhiteSpace(enc)) return false;
+        try
+        {
+            return SellerBankInput.ValidAccount(protection.CreateProtector("bank-account-v1").Unprotect(enc));
+        }
+        catch (CryptographicException)
+        {
+            return false;
         }
     }
 
@@ -282,7 +333,8 @@ public static partial class KioskApplications
             }
 
             var application = await db.KioskApplications.AsNoTracking().SingleAsync(x => x.Id == createdId, ct);
-            var response = MapApplication(application, null, null, "PENDING", protection);
+            var (_, kioskCode) = await ResolveNames(data, null, application.AssignedKioskId, ct);
+            var response = MapApplication(application, null, kioskCode, "PENDING", protection);
             return Results.Created($"/api/member/kiosk-applications/{createdId}", response);
         }).RequireAuthorization("PreorderCustomer").WithTags("KioskOnboarding").Produces<KioskApplicationResponse>(201);
 
@@ -337,7 +389,8 @@ public static partial class KioskApplications
             }
 
             var application = await db.KioskApplications.AsNoTracking().SingleAsync(x => x.Id == createdId, ct);
-            var response = MapApplication(application, null, null, "PENDING", protection);
+            var (_, kioskCode) = await ResolveNames(data, null, application.AssignedKioskId, ct);
+            var response = MapApplication(application, null, kioskCode, "PENDING", protection);
             return Results.Created($"/api/member/kiosk-applications/{createdId}", response);
         }).RequireAuthorization("Seller").WithTags("KioskOnboarding").Produces<KioskApplicationResponse>(201);
 
@@ -419,14 +472,37 @@ public static partial class KioskApplications
             var appRow = await db.KioskApplications.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
             if (appRow is null || !await OwnsApplicationAsync(db, http, appRow, ct)) return Results.NotFound();
 
-            await using var command = data.CreateCommand("SELECT flow.kiosk_application_cancel(@id, @actor, @reason)");
+            string? refundAccountEncrypted = null;
+            var bankName = (string?)null;
+            var bankHolder = (string?)null;
+            var contactPhone = (string?)null;
+            if (appRow.SellerId.HasValue && appRow.Status == "PAID_REVIEW")
+            {
+                var invalid = ValidateRefundDestination(input?.BankName, input?.BankHolder, input?.BankAccountNumber, input?.ContactPhone);
+                if (invalid is not null) return invalid;
+
+                bankName = input!.BankName!.Trim();
+                bankHolder = input.BankHolder!.Trim().ToUpperInvariant();
+                contactPhone = NormalizeContactPhone(input.ContactPhone!.Trim());
+                refundAccountEncrypted = protection.CreateProtector("bank-account-v1").Protect(input.BankAccountNumber!.Trim());
+            }
+
+            await using var command = data.CreateCommand("SELECT flow.kiosk_application_cancel(@id, @actor, @reason, @refundBank, @refundHolder, @refundAccount, @refundPhone)");
             command.Parameters.AddWithValue("id", id);
             command.Parameters.AddWithValue("actor", actor);
             command.Parameters.AddWithValue("reason", (object?)input?.Reason ?? DBNull.Value);
+            command.Parameters.Add("refundBank", NpgsqlTypes.NpgsqlDbType.Text).Value = (object?)bankName ?? DBNull.Value;
+            command.Parameters.Add("refundHolder", NpgsqlTypes.NpgsqlDbType.Text).Value = (object?)bankHolder ?? DBNull.Value;
+            command.Parameters.Add("refundAccount", NpgsqlTypes.NpgsqlDbType.Text).Value = (object?)refundAccountEncrypted ?? DBNull.Value;
+            command.Parameters.Add("refundPhone", NpgsqlTypes.NpgsqlDbType.Text).Value = (object?)contactPhone ?? DBNull.Value;
 
             try
             {
                 await command.ExecuteScalarAsync(ct);
+            }
+            catch (PostgresException ex) when (ex.SqlState == "22023")
+            {
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["refund"] = [ex.MessageText] });
             }
             catch (PostgresException ex) when (ex.SqlState == "P0001")
             {
@@ -440,6 +516,50 @@ public static partial class KioskApplications
             var updated = await db.KioskApplications.AsNoTracking().SingleAsync(x => x.Id == id, ct);
             return Results.Ok(MapApplication(updated, null, null, null, protection));
         }).RequireAuthorization("KioskApplicationOwner").WithTags("KioskOnboarding").Produces<KioskApplicationResponse>();
+
+        // Seller: provide or correct this application's refund destination when a refund was triggered by Operations/system.
+        app.MapPost("/api/member/kiosk-applications/{id:guid}/refund/bank-details", async (
+            Guid id,
+            SubmitKioskRefundDetailsRequest input,
+            HttpContext http,
+            FloraDbContext db,
+            NpgsqlDataSource data,
+            IDataProtectionProvider protection,
+            CancellationToken ct) =>
+        {
+            http.Response.Headers.CacheControl = "no-store";
+            var actor = Actor(http);
+            var appRow = await db.KioskApplications.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
+            if (appRow is null || !appRow.SellerId.HasValue || !await OwnsApplicationAsync(db, http, appRow, ct))
+                return Results.NotFound();
+            if (appRow.Status != "REFUND_PENDING")
+                return Results.Problem(statusCode: 409, detail: "Chỉ bổ sung thông tin khi hồ sơ thuê đang chờ hoàn tiền.");
+
+            var invalid = ValidateRefundDestination(input.BankName, input.BankHolder, input.BankAccountNumber, input.ContactPhone);
+            if (invalid is not null) return invalid;
+
+            await using var command = data.CreateCommand("SELECT flow.set_kiosk_application_refund_destination(@id, @actor, @bank, @holder, @account, @phone)");
+            command.Parameters.AddWithValue("id", id);
+            command.Parameters.AddWithValue("actor", actor);
+            command.Parameters.AddWithValue("bank", input.BankName.Trim());
+            command.Parameters.AddWithValue("holder", input.BankHolder.Trim().ToUpperInvariant());
+            command.Parameters.AddWithValue("account", protection.CreateProtector("bank-account-v1").Protect(input.BankAccountNumber.Trim()));
+            command.Parameters.AddWithValue("phone", NormalizeContactPhone(input.ContactPhone.Trim()));
+            try
+            {
+                await command.ExecuteNonQueryAsync(ct);
+            }
+            catch (PostgresException ex) when (ex.SqlState == "P0001")
+            {
+                return Results.Problem(statusCode: 409, detail: ex.MessageText);
+            }
+            catch (PostgresException ex) when (ex.SqlState == "42501")
+            {
+                return Results.Problem(statusCode: 403, detail: ex.MessageText);
+            }
+
+            return Results.NoContent();
+        }).RequireAuthorization("Seller").WithTags("KioskOnboarding").Produces(StatusCodes.Status204NoContent);
 
         // 5. Customer / Admin: Owner-only server-to-server status reconciliation (allows late paid after cancel/reject)
         app.MapPost("/api/member/kiosk-applications/{id:guid}/reconcile", async (
@@ -1513,9 +1633,17 @@ public static partial class KioskApplications
                 x.Id,
                 x.ShopName,
                 x.AnnualFee.GetValueOrDefault(10000),
-                x.BankName,
-                x.BankHolder,
-                MaskAccount(x.BankAccountNoEnc, protection),
+                x.SellerId.HasValue ? x.RefundBankName : x.BankName,
+                x.SellerId.HasValue ? x.RefundBankHolder : x.BankHolder,
+                MaskAccount(x.SellerId.HasValue ? x.RefundBankAccountNoEnc : x.BankAccountNoEnc, protection),
+                x.SellerId.HasValue
+                    ? x.RefundBankName is not null
+                      && x.RefundBankHolder is not null
+                      && CanReadProtectedAccount(x.RefundBankAccountNoEnc, protection)
+                      && x.RefundContactPhone is not null
+                      && PhoneRegex().IsMatch(x.RefundContactPhone)
+                    : x.BankName is not null && x.BankHolder is not null
+                      && CanReadProtectedAccount(x.BankAccountNoEnc, protection),
                 x.ReviewNote ?? x.ReworkReason,
                 x.Status,
                 x.RefundApprovedBy,
@@ -1549,10 +1677,18 @@ public static partial class KioskApplications
             if (!appRow.RefundApprovedBy.HasValue)
                 return Results.Problem(statusCode: 409, detail: "Khoản hoàn cần được quản trị viên duyệt trước khi chi.");
 
+            var refundBankName = appRow.SellerId.HasValue ? appRow.RefundBankName : appRow.BankName;
+            var refundBankHolder = appRow.SellerId.HasValue ? appRow.RefundBankHolder : appRow.BankHolder;
+            var refundAccountEnc = appRow.SellerId.HasValue ? appRow.RefundBankAccountNoEnc : appRow.BankAccountNoEnc;
+            var refundContactPhone = appRow.SellerId.HasValue ? appRow.RefundContactPhone : appRow.Phone;
+            if (string.IsNullOrWhiteSpace(refundBankName) || string.IsNullOrWhiteSpace(refundBankHolder)
+                || string.IsNullOrWhiteSpace(refundAccountEnc) || string.IsNullOrWhiteSpace(refundContactPhone))
+                return Results.Problem(statusCode: 409, detail: "Seller chưa cung cấp đầy đủ thông tin nhận hoàn tiền cho hồ sơ này.");
+
             string clearAccount;
             try
             {
-                clearAccount = protection.CreateProtector("bank-account-v1").Unprotect(appRow.BankAccountNoEnc);
+                clearAccount = protection.CreateProtector("bank-account-v1").Unprotect(refundAccountEnc);
             }
             catch (CryptographicException)
             {
@@ -1564,7 +1700,7 @@ public static partial class KioskApplications
             audit.Parameters.AddWithValue("id", id);
             await audit.ExecuteNonQueryAsync(ct);
 
-            return Results.Ok(new KioskRefundBankResponse(appRow.BankName, appRow.BankHolder, clearAccount));
+            return Results.Ok(new KioskRefundBankResponse(refundBankName, refundBankHolder, clearAccount, refundContactPhone));
         }).RequireAuthorization("Admin").WithTags("KioskOnboarding").Produces<KioskRefundBankResponse>();
 
         // 23c. Admin: Upload manual refund transfer proof
@@ -1606,9 +1742,21 @@ public static partial class KioskApplications
         app.MapPost("/api/admin/kiosk-applications/{id:guid}/refund/approve", async (
             Guid id,
             HttpContext http,
+            FloraDbContext db,
             NpgsqlDataSource data,
+            IDataProtectionProvider protection,
             CancellationToken ct) =>
         {
+            var appRow = await db.KioskApplications.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
+            if (appRow is null) return Results.NotFound();
+            if (appRow.SellerId.HasValue && (
+                    string.IsNullOrWhiteSpace(appRow.RefundBankName)
+                    || string.IsNullOrWhiteSpace(appRow.RefundBankHolder)
+                    || string.IsNullOrWhiteSpace(appRow.RefundContactPhone)
+                    || !PhoneRegex().IsMatch(appRow.RefundContactPhone)
+                    || !CanReadProtectedAccount(appRow.RefundBankAccountNoEnc, protection)))
+                return Results.Problem(statusCode: 409, detail: "Seller chưa gửi đầy đủ thông tin nhận hoàn tiền hợp lệ cho hồ sơ này.");
+
             var actor = Actor(http);
             await using var command = data.CreateCommand("SELECT flow.kiosk_application_refund_approve(@id, @actor)");
             command.Parameters.AddWithValue("id", id);
@@ -1728,9 +1876,9 @@ public static partial class KioskApplications
             row.InstallationAddress,
             row.Latitude,
             row.Longitude,
-            row.BankName,
-            row.BankHolder,
-            MaskAccount(row.BankAccountNoEnc, protection),
+            row.SellerId.HasValue ? row.RefundBankName : row.BankName,
+            row.SellerId.HasValue ? row.RefundBankHolder : row.BankHolder,
+            MaskAccount(row.SellerId.HasValue ? row.RefundBankAccountNoEnc : row.BankAccountNoEnc, protection),
             row.Status,
             row.CreatedAt,
             row.UpdatedAt,
