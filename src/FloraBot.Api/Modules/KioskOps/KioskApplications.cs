@@ -55,7 +55,7 @@ public sealed record KioskRentalOfferResponse(Guid Id, string Code, string Name,
     double? Latitude, double? Longitude);
 public sealed record ManagerKioskRentalInventoryResponse(Guid Id, string Code, string Name, string Address,
     string Region, string Status, int TotalSlots, int WalkInSlots, int PreorderSlots,
-    long? AnnualRentalPrice, bool AvailableForRent);
+    long? AnnualRentalPrice, bool AvailableForRent, double? Latitude, double? Longitude, bool CanEdit);
 public sealed record KioskRefundBankResponse(string BankName, string Holder, string AccountNumber);
 
 public sealed record KioskApplicationResponse(
@@ -803,10 +803,11 @@ public static partial class KioskApplications
                     (a.Status == "AWAITING_PAYMENT" || a.Status == "PAID_REVIEW" || a.Status == "CONFIRMED" ||
                      a.Status == "SCHEDULED" || a.Status == "INSTALLING" || a.Status == "AWAITING_HANDOVER" || a.Status == "ACTIVE" || a.Status == "REFUND_PENDING"))
                 .Select(a => a.AssignedKioskId!.Value);
-            var inventory = await db.Kiosks.AsNoTracking().OrderBy(k => k.Code)
+            var inventory = await db.Kiosks.AsNoTracking().Where(k => k.Status != "DISABLED").OrderBy(k => k.Code)
                 .Select(k => new
                 {
                     k.Id, k.Code, k.Name, k.Address, k.Region, k.Status, k.SellerId, k.AnnualRentalPrice,
+                    k.Latitude, k.Longitude,
                     TotalSlots = k.Slots.Count,
                     WalkInSlots = k.Slots.Count(s => s.Zone == "WALK_IN"),
                     PreorderSlots = k.Slots.Count(s => s.Zone == "PREORDER"),
@@ -817,8 +818,10 @@ public static partial class KioskApplications
                 }).ToListAsync(ct);
             return Results.Ok(inventory.Select(k => new ManagerKioskRentalInventoryResponse(
                 k.Id, k.Code, k.Name, k.Address, k.Region, k.Status, k.TotalSlots, k.WalkInSlots, k.PreorderSlots,
-                k.AnnualRentalPrice, k.SellerId == null && k.Status != "DISABLED" && k.Status != "MAINTENANCE" &&
-                    k.AnnualRentalPrice > 0 && !k.IsReserved && !k.HasUnavailableSlot && k.TotalSlots > 0)).ToList());
+                k.AnnualRentalPrice, k.SellerId == null && k.Status != "MAINTENANCE" &&
+                    k.AnnualRentalPrice > 0 && !k.IsReserved && !k.HasUnavailableSlot && k.TotalSlots > 0,
+                k.Latitude, k.Longitude,
+                k.SellerId == null && !k.IsReserved && !k.HasUnavailableSlot && k.TotalSlots is >= 1 and <= 50)).ToList());
         }).RequireAuthorization("OperationsManager").WithTags("KioskOnboarding")
           .WithSummary("Operations Manager xem danh sách kiosk, layout, giá thuê và khả năng cho thuê")
           .Produces<List<ManagerKioskRentalInventoryResponse>>(200);
