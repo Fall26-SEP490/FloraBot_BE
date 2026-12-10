@@ -47,7 +47,9 @@ BEGIN
   phuc := flow.add_seller_user(pg_temp.c('nhl'), 'Tạ Văn Phúc', 'phuc@hoanhalam.vn', '0909000022', t0);
   INSERT INTO demo_ctx VALUES ('nha', nha), ('phuc', phuc);
   PERFORM flow.approve_seller(pg_temp.c('nhl'), pg_temp.c('admin'), pg_temp.c('basic'), 'Mộc mạc, chân thành, như hoa nhà trồng', t0);
-  PERFORM flow.set_seller_bank(pg_temp.c('nhl'), nha, 'ACB', 'enc:v1:TkhMOTg3NjU0', 'Lam Thi Nha');
+  -- Legacy payout fixture for withdrawal history; Seller-wide bank editing is retired.
+  UPDATE identity.sellers SET bank_name = 'ACB', bank_account_no_enc = 'enc:v1:TkhMOTg3NjU0', bank_holder = 'LAM THI NHA'
+  WHERE id = pg_temp.c('nhl');
   FOR p IN SELECT id FROM catalog.flower_products WHERE seller_id = pg_temp.c('nhl') LOOP PERFORM flow.set_product_status(p.id, nha, 'ACTIVE'); END LOOP;
   PERFORM flow.set_product_status('30000000-0000-0000-0000-000000000005', pg_temp.c('bich'), 'ACTIVE');   -- hồng pastel hộp
   -- ảnh sản phẩm (2 ảnh/sản phẩm, do AI sinh theo prompt mẫu — ghi rõ trong tài liệu)

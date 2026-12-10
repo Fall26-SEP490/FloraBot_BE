@@ -87,7 +87,7 @@ public static class SellerShopProfile
             return Results.Ok(result);
         }).RequireAuthorization("Seller").WithTags("Identity")
           .WithSummary("Seller cập nhật thông tin chung của shop, kể cả khi kỳ thuê đã hết hạn")
-          .WithDescription("Chỉ chủ shop có tài khoản ACTIVE và Seller ACTIVE hoặc PAST_DUE. Email liên hệ mới vẫn cần được xác minh; ngân hàng shop cập nhật qua API set_seller_bank hiện có.")
+          .WithDescription("Chỉ chủ shop có tài khoản ACTIVE và Seller ACTIVE hoặc PAST_DUE. Email liên hệ mới vẫn cần được xác minh. Đích hoàn tiền thuê kiosk được lưu riêng theo từng hồ sơ.")
           .Produces<SellerShopProfileResponse>().ProducesProblem(400)
           .ProducesProblem(409);
     }

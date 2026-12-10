@@ -5,11 +5,6 @@ using FloraBot.Api.Infrastructure;
 
 namespace FloraBot.Api.Modules.Identity;
 
-public sealed record SetSellerBankRequest(
-    string p_bank,
-    string p_account_enc,
-    string p_holder);
-
 public sealed record SetSellerToneRequest(
     string p_tone);
 
@@ -29,9 +24,6 @@ public static class IdentityEndpoints
 {
     public static void MapIdentity(this WebApplication app)
     {
-        app.MapPost("/api/sellers/{sellerId:guid}/flows/set_seller_bank", async (Guid sellerId, SetSellerBankRequest input, HttpContext http, FlowExecutor executor, CancellationToken ct) =>
-            await executor.ExecuteAsync("set_seller_bank", "seller", JsonSerializer.SerializeToElement(input), http, ct))
-            .WithName("set_seller_bank").WithTags("Identity").Produces<FlowResult>().RequireAuthorization("Merchant", "SameSeller");
         app.MapPost("/api/sellers/{sellerId:guid}/flows/set_seller_tone", async (Guid sellerId, SetSellerToneRequest input, HttpContext http, FlowExecutor executor, CancellationToken ct) =>
             await executor.ExecuteAsync("set_seller_tone", "seller", JsonSerializer.SerializeToElement(input), http, ct))
             .WithName("set_seller_tone").WithTags("Identity").Produces<FlowResult>().RequireAuthorization("Merchant", "SameSeller");

@@ -3,7 +3,7 @@ const migrationDir = new URL('../db/migrations/', import.meta.url);
 const source = readFileSync(new URL('../db/FloraBot_DB_v3/03_flows.sql', import.meta.url), 'utf8') + '\n' +
   readdirSync(migrationDir).filter(name => name.endsWith('.sql')).sort().map(name => readFileSync(new URL(name, migrationDir), 'utf8')).join('\n');
 const groups = {
-  Identity: { seller: ['set_seller_bank', 'set_seller_tone'], admin: ['approve_seller', 'set_seller_status'], customer: ['forget_customer'] },
+  Identity: { seller: ['set_seller_tone'], admin: ['approve_seller', 'set_seller_status'], customer: ['forget_customer'] },
   Catalog: { sellerMe: ['set_product_status'], seller: ['update_product_price', 'add_product_photo', 'restock_accessory'] },
   KioskOps: { seller: ['release_slot', 'stock_bouquet', 'return_to_seller', 'report_device_fault'], admin: ['assign_kiosk', 'admin_dispose_slot', 'resolve_device_fault', 'set_kiosk_status', 'admin_close_door', 'set_cfg'], kiosk: ['kiosk_heartbeat', 'device_event'] },
   Ordering: { shopping: ['kiosk_checkout', 'request_pickup'], receipt: ['open_dispute', 'submit_refund_info'], admin: ['resolve_dispute'] },
@@ -13,7 +13,7 @@ const groups = {
 };
 const actors = new Set(['p_user', 'p_admin', 'p_actor', 'p_staff', 'p_reporter', 'p_approver']);
 const requestOptional = new Set(['stock_bouquet:p_batch']);
-const types = { uuid: 'Guid', text: 'string', int: 'int', bigint: 'long', numeric: 'decimal', boolean: 'bool', date: 'DateOnly', jsonb: 'JsonElement', 'uuid[]': 'Guid[]' };
+const types = { uuid: 'Guid', text: 'string', int: 'int', integer: 'int', bigint: 'long', numeric: 'decimal', boolean: 'bool', date: 'DateOnly', jsonb: 'JsonElement', 'uuid[]': 'Guid[]' };
 const signatures = new Map([...source.matchAll(/CREATE OR REPLACE FUNCTION flow\.(\w+)\(([\s\S]*?)\)\s*RETURNS\s+(\w+)/g)].map(m => [m[1], { args: m[2].replace(/\s+/g, ' '), returns: m[3] }]));
 const catalog = [];
 for (const [module, roles] of Object.entries(groups)) {
@@ -23,7 +23,7 @@ for (const [module, roles] of Object.entries(groups)) {
     const params = signatures.get(name).args.split(/,\s*(?=p_)/).map(s => {
       const m = s.trim().match(/^(p_\w+)\s+(\w+(?:\[\])?)(?:\s+DEFAULT\s+(.+))?$/i);
       if (!m) throw new Error(name + ': ' + s);
-      return { name: m[1], type: m[2], optional: m[3] !== undefined };
+      return { name: m[1], type: m[2].toLowerCase() === 'integer' ? 'int' : m[2], optional: m[3] !== undefined };
     });
     const injected = p => p.name === 'p_now' || actors.has(p.name) || (name === 'stock_bouquet' && ['p_batch', 'p_qr'].includes(p.name)) || (p.name === 'p_seller' && ['seller', 'sellerOnly'].includes(scope)) || (p.name === 'p_kiosk' && ['shopping', 'kiosk'].includes(scope)) || (p.name === 'p_customer' && ['shopping', 'customer'].includes(scope));
     const exposed = params.filter(p => !injected(p));

@@ -1,38 +1,5 @@
 [
   {
-    "name": "set_seller_bank",
-    "module": "Identity",
-    "scope": "seller",
-    "params": [
-      {
-        "name": "p_seller",
-        "type": "uuid",
-        "optional": false
-      },
-      {
-        "name": "p_user",
-        "type": "uuid",
-        "optional": false
-      },
-      {
-        "name": "p_bank",
-        "type": "text",
-        "optional": false
-      },
-      {
-        "name": "p_account_enc",
-        "type": "text",
-        "optional": false
-      },
-      {
-        "name": "p_holder",
-        "type": "text",
-        "optional": false
-      }
-    ],
-    "setReturning": false
-  },
-  {
     "name": "set_seller_tone",
     "module": "Identity",
     "scope": "seller",

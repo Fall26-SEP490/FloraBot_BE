@@ -8,7 +8,7 @@
       "applicationUrl": "http://localhost:5003",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development",
-        "VALKEY_URL": "localhost:56379",
+        "VALKEY_URL": "localhost:16379",
         "RABBITMQ_HOST": "localhost",
         "RABBITMQ_PORT": "55672",
         "RABBITMQ_USER": "florabot",
@@ -22,7 +22,7 @@
       "applicationUrl": "https://localhost:7070;http://localhost:5003",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development",
-        "VALKEY_URL": "localhost:56379",
+        "VALKEY_URL": "localhost:16379",
         "RABBITMQ_HOST": "localhost",
         "RABBITMQ_PORT": "55672",
         "RABBITMQ_USER": "florabot",

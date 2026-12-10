@@ -523,8 +523,7 @@ BEGIN
   PERFORM flow.ok(v = 300000 + 120000 + 300000, 'Hoa Mộc khả dụng 720.000đ (hướng dương 300k + gấu bông 120k + hướng dương đổi điểm 300k) — không hoa hồng');
   w := flow.request_withdrawal('20000000-0000-0000-0000-000000000002','10000000-0000-0000-0000-000000000004', 500000);
   PERFORM flow.ok((SELECT bank_holder FROM payment.withdrawal_requests WHERE id = w) = 'TRAN THI BICH', 'Yêu cầu rút chụp lại tài khoản ngân hàng');
-  PERFORM flow.set_seller_bank('20000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000004', 'MB Bank', 'enc:v1:TUIxMjM0', 'Tran Thi Bich');
-  PERFORM flow.ok((SELECT bank_name FROM identity.sellers WHERE id='20000000-0000-0000-0000-000000000002') = 'MB Bank' AND (SELECT bank_name FROM payment.withdrawal_requests WHERE id = w) = 'Techcombank', 'Seller tự đổi tài khoản; yêu cầu rút đang chờ vẫn giữ tài khoản đã chụp');
+  PERFORM flow.ok((SELECT bank_name FROM identity.sellers WHERE id='20000000-0000-0000-0000-000000000002') = 'Techcombank' AND (SELECT bank_name FROM payment.withdrawal_requests WHERE id = w) = 'Techcombank', 'Yêu cầu rút dùng đích Seller đã lưu; hồ sơ ngân hàng cũ không đổi qua luồng thuê kiosk');
   PERFORM flow.pay_withdrawal(w,'10000000-0000-0000-0000-000000000001','https://res.cloudinary.com/demo/unc-001.pdf');
   PERFORM flow.ok((SELECT available_balance FROM payment.v_seller_balance WHERE seller_id='20000000-0000-0000-0000-000000000002') = v - 500000, 'Số dư khả dụng giảm đúng 500.000đ');
   PERFORM flow.ok((SELECT count(*) FROM notify.attachments WHERE owner_type = 'withdrawal' AND owner_id = w AND phase = 'PROOF') = 1, 'Chứng từ chi nằm ở attachments');
