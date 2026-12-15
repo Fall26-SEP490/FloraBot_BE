@@ -4,6 +4,9 @@ using NpgsqlTypes;
 
 namespace FloraBot.Api.Modules.KioskOps;
 
+public sealed record SellerLayoutSlot(Guid Id, string Code, string? Zone, long Version, string? Reason);
+public sealed record SellerLayout(string Revision, string? Blocked, int Waiting, bool OtherPreorder, SellerLayoutSlot[] Slots);
+public sealed record SwitchSlots(Guid[] SlotIds, string Zone, string Revision);
 public sealed record RequestSlotLayout(int WalkInSlots, int PreorderSlots, string Reason);
 public sealed record ReviewSlotLayout(Guid[]? PreorderSlotIds, string? Note);
 public sealed record SlotLayoutRequestView(Guid Id, Guid KioskId, Guid SellerId, int WalkInSlots,
@@ -13,6 +16,42 @@ public static class SlotLayoutRequests
 {
     public static void MapSlotLayoutRequests(this WebApplication app)
     {
+        const string layoutPath = "/api/me/kiosks/{kioskId:guid}/slot-layout";
+        app.MapGet(layoutPath, async (Guid kioskId, HttpContext http, NpgsqlDataSource data, CancellationToken ct) =>
+        {
+            http.Response.Headers.CacheControl = "no-store";
+            if (!Guid.TryParse(http.User.FindFirstValue("sub"), out var actor)) return Results.Unauthorized();
+            try
+            {
+                await using var command = data.CreateCommand("SELECT flow.seller_layout(@actor,@kiosk)::text");
+                command.Parameters.AddWithValue("actor", actor);
+                command.Parameters.AddWithValue("kiosk", kioskId);
+                var json = (string)(await command.ExecuteScalarAsync(ct))!;
+                return Results.Text(json, "application/json");
+            }
+            catch (PostgresException ex) { return Error(ex); }
+        }).RequireAuthorization("Seller").WithTags("KioskOps").Produces<SellerLayout>().Produces(403);
+
+        app.MapPost(layoutPath, async (Guid kioskId, SwitchSlots input, HttpContext http, NpgsqlDataSource data, CancellationToken ct) =>
+        {
+            if (!Guid.TryParse(http.User.FindFirstValue("sub"), out var actor)) return Results.Unauthorized();
+            if (input.SlotIds is not { Length: > 0 and <= 50 } || input.Zone is not ("PREORDER" or "WALK_IN")
+                || string.IsNullOrWhiteSpace(input.Revision)) return Results.BadRequest();
+            try
+            {
+                await using var command = data.CreateCommand(
+                    "SELECT flow.apply_seller_layout(@actor,@kiosk,@slots,@zone,@revision)");
+                command.Parameters.AddWithValue("actor", actor);
+                command.Parameters.AddWithValue("kiosk", kioskId);
+                command.Parameters.AddWithValue("slots", input.SlotIds);
+                command.Parameters.AddWithValue("zone", input.Zone);
+                command.Parameters.AddWithValue("revision", input.Revision);
+                await command.ExecuteScalarAsync(ct);
+                return Results.NoContent();
+            }
+            catch (PostgresException ex) { return Error(ex); }
+        }).RequireAuthorization("Seller").WithTags("KioskOps").Produces(204).Produces(400).Produces(403).ProducesProblem(409);
+
         app.MapPost("/api/me/kiosks/{kioskId:guid}/layout-requests", async (
             Guid kioskId, RequestSlotLayout input, HttpContext http, NpgsqlDataSource data, CancellationToken ct) =>
         {
@@ -103,7 +142,8 @@ public static class SlotLayoutRequests
         "42501" => Results.Forbid(),
         "22023" or "23514" => Results.Problem(statusCode: 400, detail: ex.MessageText),
         "55000" => Results.Problem(statusCode: 503, detail: ex.MessageText),
-        "23505" or "P0001" => Results.Problem(statusCode: 409, detail: ex.MessageText),
+        "55P03" or "40P01" or "40001" or "23505" => Results.Problem(statusCode: 409, detail: "Tủ đang được cập nhật. Hãy tải lại danh sách ô."),
+        "P0001" => Results.Problem(statusCode: 409, detail: ex.MessageText),
         _ => throw ex
     };
 }

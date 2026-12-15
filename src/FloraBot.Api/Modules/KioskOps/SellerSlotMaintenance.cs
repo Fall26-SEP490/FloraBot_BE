@@ -660,6 +660,10 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
                 input.Id, kioskId, slotId, actionUpper, auth.Slot.Status, stageStr, cmdId, expiresAt15);
             return Results.Ok(ToResponse(createdRow));
         }
+        catch (PostgresException ex) when (ex.SqlState == "P0001" && ex.MessageText.StartsWith("Cần giữ ô trống", StringComparison.Ordinal))
+        {
+            return Results.Problem(statusCode: 409, detail: ex.MessageText);
+        }
         catch (PostgresException ex) when (ex.SqlState is "55P03" or "40P01")
         {
             return Results.Problem(statusCode: 409, detail: "Ô đang được xử lý đồng thời. Hãy tải lại trạng thái trước khi thử lại.");

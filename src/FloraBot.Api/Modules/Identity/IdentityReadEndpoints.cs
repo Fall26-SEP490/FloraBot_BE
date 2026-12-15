@@ -38,7 +38,7 @@ public static class IdentityReadEndpoints
                     db.AuditLogs.Where(a => a.EntityType == "subscriptions" && a.EntityId == x.Id &&
                         (a.Action == "SUBSCRIPTION_REMINDER_QUEUED" || a.Action == "SUBSCRIPTION_REMINDER_SENT" ||
                          a.Action == "SUBSCRIPTION_REMINDER_FAILED" || a.Action == "SUBSCRIPTION_REMINDER_SKIPPED"))
-                        .OrderByDescending(a => a.Id).Select(a => a.Action).FirstOrDefault())).ToListAsync();
+                        .OrderByDescending(a => a.Id).Select(a => a.Action).FirstOrDefault(), null)).ToListAsync();
             var terminations = new Dictionary<Guid, string>();
             await using (var command = data.CreateCommand("""
                 SELECT s.id,coalesce(t.completion_notes,t.reason) FROM identity.subscriptions s

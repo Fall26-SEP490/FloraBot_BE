@@ -265,6 +265,10 @@ public sealed class FlowerChat(HttpClient client, IConfiguration config, NpgsqlD
                 LEFT JOIN identity.sellers s ON s.id=k.seller_id AND s.status='ACTIVE'
                 LEFT JOIN kiosk_distances d ON d.id=k.id
                 WHERE k.status<>'DISABLED' AND (@mode='PREORDER' OR k.id=@kiosk)
+                  AND (@mode<>'PREORDER' OR EXISTS (
+                      SELECT 1 FROM flow.get_kiosk_preorder_availability(k.id) a
+                      WHERE a.status_code IN ('AVAILABLE','CAPACITY_EXHAUSTED')
+                  ))
                 ORDER BY (k.id IS NOT DISTINCT FROM @kiosk) DESC,
                          (SELECT count(*) FROM unnest(@terms) AS token
                           WHERE strpos(lower(concat_ws(' ',k.code,k.name,k.address,k.region,s.shop_name)),token)>0) DESC,
