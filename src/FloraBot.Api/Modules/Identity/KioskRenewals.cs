@@ -76,7 +76,7 @@ public static class KioskRenewals
                 {
                     "42501" => Results.NotFound(),
                     "23505" or "23P01" => Results.Problem(statusCode: 409, detail: "Kiosk đã có yêu cầu gia hạn đang chờ thanh toán."),
-                    "55000" => Results.Problem(statusCode: 503, detail: "Đơn giá ô kiosk chưa được cấu hình."),
+                    "55000" => Results.Problem(statusCode: 503, detail: "Giá thuê năm của tủ chưa được cấu hình."),
                     _ => Results.Problem(statusCode: 400, detail: "Kiosk không đủ điều kiện gia hạn.")
                 };
             }

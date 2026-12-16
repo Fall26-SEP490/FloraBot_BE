@@ -63,6 +63,7 @@ public sealed class PrivateEvidence(IDataProtectionProvider protection, TimeProv
     {
         DescribeUpload(app.MapPost("/api/admin/evidence/{purpose}/{resourceId:guid}", async (string purpose, Guid resourceId, HttpContext http, NpgsqlDataSource source, CloudinaryMedia media, PrivateEvidence tickets, CancellationToken ct) =>
         {
+            if (purpose != "pay_withdrawal") return Results.NotFound();
             if (!await Payment.FinancialEvidence.ExistsAsync(source, purpose, resourceId, ct)) return Results.NotFound();
             return await UploadAsync(http, media, tickets, purpose, AdminBinding(http.User.FindFirstValue("sub")!, resourceId), ct);
         }).RequireAuthorization("Admin").WithMetadata(new RequestSizeLimitAttribute(CloudinaryMedia.MaximumBytes)).Produces<EvidenceUploadResponse>());
@@ -70,7 +71,7 @@ public sealed class PrivateEvidence(IDataProtectionProvider protection, TimeProv
         app.MapGet("/api/admin/evidence/{purpose}/{resourceId:guid}", async (string purpose, Guid resourceId, HttpContext http, NpgsqlDataSource source, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
-            var owner = purpose switch { "confirm_refund" => "refund", "pay_withdrawal" => "withdrawal", _ => null };
+            var owner = purpose == "pay_withdrawal" ? "withdrawal" : null;
             if (owner is null) return Results.NotFound();
             await using var command = source.CreateCommand("SELECT id,created_at FROM notify.attachments WHERE owner_service='payment' AND owner_type=@owner AND owner_id=@id AND phase='PROOF' ORDER BY created_at,id LIMIT 21");
             command.Parameters.AddWithValue("owner", owner); command.Parameters.AddWithValue("id", resourceId);
@@ -79,6 +80,26 @@ public sealed class PrivateEvidence(IDataProtectionProvider protection, TimeProv
             while (await reader.ReadAsync(ct)) items.Add(new(reader.GetGuid(0), $"/api/admin/evidence/{reader.GetGuid(0)}", reader.GetDateTime(1)));
             return Results.Ok(new IncidentEvidenceResponse(items.Take(20).ToList(), items.Count > 20));
         }).RequireAuthorization("Admin").Produces<IncidentEvidenceResponse>();
+
+        DescribeUpload(app.MapPost("/api/operations/refunds/{refundId:guid}/evidence/upload", async (Guid refundId, HttpContext http, NpgsqlDataSource source, CloudinaryMedia media, PrivateEvidence tickets, CancellationToken ct) =>
+        {
+            if (!await Payment.FinancialEvidence.ExistsAsync(source, "confirm_refund", refundId, ct)) return Results.NotFound();
+            return await UploadAsync(http, media, tickets, "confirm_refund", AdminBinding(http.User.FindFirstValue("sub")!, refundId), ct);
+        }).RequireAuthorization("OperationsManager").WithMetadata(new RequestSizeLimitAttribute(CloudinaryMedia.MaximumBytes)).Produces<EvidenceUploadResponse>());
+
+        app.MapGet("/api/operations/refunds/{refundId:guid}/evidence", async (Guid refundId, HttpContext http, NpgsqlDataSource source, CancellationToken ct) =>
+        {
+            http.Response.Headers.CacheControl = "no-store";
+            await using var command = source.CreateCommand("SELECT id,created_at FROM notify.attachments WHERE owner_service='payment' AND owner_type='refund' AND owner_id=@id AND phase='PROOF' ORDER BY created_at,id LIMIT 21");
+            command.Parameters.AddWithValue("id", refundId);
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            var items = new List<IncidentPhoto>();
+            while (await reader.ReadAsync(ct)) items.Add(new(reader.GetGuid(0), $"/api/operations/refunds/evidence/{reader.GetGuid(0)}", reader.GetDateTime(1)));
+            return Results.Ok(new IncidentEvidenceResponse(items.Take(20).ToList(), items.Count > 20));
+        }).RequireAuthorization("OperationsManager").Produces<IncidentEvidenceResponse>();
+
+        app.MapGet("/api/operations/refunds/evidence/{attachmentId:guid}", async (Guid attachmentId, HttpContext http, NpgsqlDataSource source, CloudinaryMedia media, CancellationToken ct) =>
+            await ReadEvidenceAsync(attachmentId, http, source, media, "refund", ct)).RequireAuthorization("OperationsManager");
 
         DescribeUpload(app.MapPost("/api/sellers/{sellerId:guid}/slots/{slotId:guid}/evidence/{purpose}", async (Guid sellerId, Guid slotId, string purpose, HttpContext http, NpgsqlDataSource source, CloudinaryMedia media, PrivateEvidence tickets, CancellationToken ct) =>
         {
@@ -102,23 +123,27 @@ public sealed class PrivateEvidence(IDataProtectionProvider protection, TimeProv
         }).AllowAnonymous().RequireRateLimiting("receipt").WithMetadata(new RequestSizeLimitAttribute(CloudinaryMedia.MaximumBytes)).Produces<EvidenceUploadResponse>());
 
         app.MapGet("/api/admin/evidence/{attachmentId:guid}", async (Guid attachmentId, HttpContext http, NpgsqlDataSource source, CloudinaryMedia media, CancellationToken ct) =>
+            await ReadEvidenceAsync(attachmentId, http, source, media, null, ct)).RequireAuthorization("Admin");
+    }
+
+    private static async Task<IResult> ReadEvidenceAsync(Guid attachmentId, HttpContext http, NpgsqlDataSource source, CloudinaryMedia media, string? ownerType, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        http.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        await using var command = source.CreateCommand("SELECT file_url,mime_type,size_bytes,sha256 FROM notify.attachments WHERE id=@id AND phase IN ('RETURN','EVIDENCE','PROOF') AND (@owner IS NULL OR (owner_service='payment' AND owner_type=@owner)) AND NOT (@owner IS NULL AND ((owner_service='payment' AND owner_type='refund') OR (owner_service='kiosk_ops' AND owner_type='kiosk_application' AND phase='PROOF')))");
+        command.Parameters.AddWithValue("id", attachmentId);
+        command.Parameters.Add("owner", NpgsqlTypes.NpgsqlDbType.Text).Value = (object?)ownerType ?? DBNull.Value;
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct)) return Results.NotFound();
+        var url = reader.GetString(0); var mime = reader.GetString(1); var size = reader.GetInt64(2); var hash = reader.GetString(3);
+        await reader.DisposeAsync();
+        try
         {
-            http.Response.Headers.CacheControl = "no-store";
-            http.Response.Headers["X-Content-Type-Options"] = "nosniff";
-            await using var command = source.CreateCommand("SELECT file_url,mime_type,size_bytes,sha256 FROM notify.attachments WHERE id=@id AND phase IN ('RETURN','EVIDENCE','PROOF')");
-            command.Parameters.AddWithValue("id", attachmentId);
-            await using var reader = await command.ExecuteReaderAsync(ct);
-            if (!await reader.ReadAsync(ct)) return Results.NotFound();
-            var url = reader.GetString(0); var mime = reader.GetString(1); var size = reader.GetInt64(2); var hash = reader.GetString(3);
-            await reader.DisposeAsync();
-            try
-            {
-                var bytes = await media.ReadPrivateAsync(url, ct);
-                if (bytes.Length != size || Convert.ToHexStringLower(SHA256.HashData(bytes)) != hash || CloudinaryMedia.ImageType(bytes) != mime) throw new MediaUnavailableException();
-                return Results.File(bytes, mime, enableRangeProcessing: false);
-            }
-            catch (Exception ex) when (IsProviderFailure(ex, ct) || ex is ArgumentException) { return Unavailable(); }
-        }).RequireAuthorization("Admin");
+            var bytes = await media.ReadPrivateAsync(url, ct);
+            if (bytes.Length != size || Convert.ToHexStringLower(SHA256.HashData(bytes)) != hash || CloudinaryMedia.ImageType(bytes) != mime) throw new MediaUnavailableException();
+            return Results.File(bytes, mime, enableRangeProcessing: false);
+        }
+        catch (Exception ex) when (IsProviderFailure(ex, ct) || ex is ArgumentException) { return Unavailable(); }
     }
 
     internal static async Task<IResult> UploadAsync(HttpContext http, CloudinaryMedia media, PrivateEvidence tickets, string purpose, string binding, CancellationToken ct)

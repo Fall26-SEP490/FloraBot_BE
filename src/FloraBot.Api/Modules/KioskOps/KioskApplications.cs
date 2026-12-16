@@ -424,12 +424,14 @@ public static partial class KioskApplications
                 return Results.Problem(statusCode: 503, detail: "Cổng thanh toán payOS chưa được cấu hình.");
 
             if (!appRow.PaymentId.HasValue) return Results.Problem(statusCode: 500);
+            if (appRow.AnnualFee is not > 0)
+                return Results.Problem(statusCode: 409, detail: "Hồ sơ chưa có giá thuê năm hợp lệ.");
 
             await using var reserve = data.CreateCommand("SELECT flow.reserve_gateway_order(@id)");
             reserve.Parameters.AddWithValue("id", appRow.PaymentId.Value);
             var orderCode = (long)(await reserve.ExecuteScalarAsync(ct))!;
 
-            var amount = appRow.AnnualFee.GetValueOrDefault(10000);
+            var amount = appRow.AnnualFee.Value;
 
             try
             {
@@ -516,6 +518,8 @@ public static partial class KioskApplications
                 return Results.Problem(statusCode: 503, detail: "Cổng thanh toán chưa được cấu hình.");
 
             if (!appRow.PaymentId.HasValue) return Results.Problem(statusCode: 500);
+            if (appRow.AnnualFee is not > 0)
+                return Results.Problem(statusCode: 409, detail: "Hồ sơ chưa có giá thuê năm hợp lệ.");
 
             await using var findOrder = data.CreateCommand("SELECT flow.get_payment_order_code(@id)");
             findOrder.Parameters.AddWithValue("id", appRow.PaymentId.Value);
@@ -523,7 +527,7 @@ public static partial class KioskApplications
             if (codeObj is not long orderCode)
                 return Results.Problem(statusCode: 409, detail: "Chưa có thông tin giao dịch cổng thanh toán.");
 
-            var expectedAmount = appRow.AnnualFee.GetValueOrDefault(10000);
+            var expectedAmount = appRow.AnnualFee.Value;
 
             JsonElement verified;
             try
@@ -546,7 +550,7 @@ public static partial class KioskApplications
                 return Results.Problem(statusCode: 409, detail: "Mã đơn hàng payOS không khớp.");
 
             if (amount != expectedAmount)
-                return Results.Problem(statusCode: 409, detail: "Số tiền giao dịch payOS không khớp với gói thuê.");
+                return Results.Problem(statusCode: 409, detail: "Số tiền giao dịch payOS không khớp với giá thuê tủ đã chốt.");
 
             var reference = verified.TryGetProperty("reference", out var r) ? r.GetString() : ("RECONCILE-" + orderCode);
 
@@ -916,11 +920,18 @@ public static partial class KioskApplications
         {
             int? requiredTotal = null;
             int? requiredWalk = null, requiredPre = null;
+            Guid? requiredKioskId = null;
             if (applicationId.HasValue)
             {
                 var application = await db.KioskApplications.AsNoTracking().SingleOrDefaultAsync(x => x.Id == applicationId.Value, ct);
                 if (application is null) return Results.NotFound();
                 requiredTotal = application.TotalSlots;
+                if (application.PricingMode == "KIOSK_FIXED")
+                {
+                    if (!application.AssignedKioskId.HasValue)
+                        return Results.Problem(statusCode: 409, detail: "Hồ sơ thuê trọn tủ chưa có kiosk đã giữ chỗ.");
+                    requiredKioskId = application.AssignedKioskId;
+                }
                 if (application.PricingMode == "SLOT_PRICING")
                 {
                     requiredWalk = application.WalkInSlots;
@@ -957,6 +968,8 @@ public static partial class KioskApplications
                 .Where(x => !x.HasUnavailableSlot)
                 .ToListAsync(ct);
 
+            if (requiredKioskId.HasValue)
+                kiosks = kiosks.Where(x => x.Id == requiredKioskId.Value).ToList();
             if (requiredTotal.HasValue)
             {
                 kiosks = kiosks.Where(x => x.SlotCount == requiredTotal.Value).ToList();
@@ -1550,8 +1563,8 @@ public static partial class KioskApplications
             ));
         }).RequireAuthorization("Technician").WithTags("KioskOnboarding").Produces<TechnicianInstallationDetail>();
 
-        // 23. Admin: List refund-pending kiosk applications
-        app.MapGet("/api/admin/kiosk-applications/refunds", async (
+        // 23. Operations Manager: List refund-pending kiosk applications
+        app.MapGet("/api/operations/kiosk-applications/refunds", async (
             FloraDbContext db,
             IDataProtectionProvider protection,
             CancellationToken ct) =>
@@ -1588,7 +1601,7 @@ public static partial class KioskApplications
                 return new AdminKioskRefundSummary(
                 x.Id,
                 x.ShopName,
-                x.AnnualFee.GetValueOrDefault(10000),
+                x.AnnualFee.GetValueOrDefault(),
                 ready ? bankName : null,
                 ready ? bankHolder : null,
                 ready ? suffix : null,
@@ -1601,10 +1614,10 @@ public static partial class KioskApplications
             }).ToList();
 
             return Results.Ok(items);
-        }).RequireAuthorization("Admin").WithTags("KioskOnboarding").Produces<List<AdminKioskRefundSummary>>();
+        }).RequireAuthorization("OperationsManager").WithTags("KioskOnboarding").Produces<List<AdminKioskRefundSummary>>();
 
-        // 23b. Admin: Reveal the refund account after approval and audit the access.
-        app.MapPost("/api/admin/kiosk-applications/{id:guid}/refund/bank-details", async (
+        // 23b. Operations Manager: Reveal the refund account after approval and audit the access.
+        app.MapPost("/api/operations/kiosk-applications/{id:guid}/refund/bank-details", async (
             Guid id,
             HttpContext http,
             FloraDbContext db,
@@ -1615,9 +1628,9 @@ public static partial class KioskApplications
             http.Response.Headers.CacheControl = "no-store";
             var actor = Actor(http);
 
-            await using var checkAdmin = data.CreateCommand("SELECT flow.require_active_admin(@actor)");
-            checkAdmin.Parameters.AddWithValue("actor", actor);
-            await checkAdmin.ExecuteNonQueryAsync(ct);
+            await using var checkManager = data.CreateCommand("SELECT flow.require_operations_manager(@actor)");
+            checkManager.Parameters.AddWithValue("actor", actor);
+            await checkManager.ExecuteNonQueryAsync(ct);
 
             var appRow = await db.KioskApplications.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
             if (appRow is null) return Results.NotFound();
@@ -1625,7 +1638,7 @@ public static partial class KioskApplications
                 return Results.Problem(statusCode: 409, detail: "Khoản hoàn không ở trạng thái chờ chi.");
 
             if (!appRow.RefundApprovedBy.HasValue)
-                return Results.Problem(statusCode: 409, detail: "Khoản hoàn cần được quản trị viên duyệt trước khi chi.");
+                return Results.Problem(statusCode: 409, detail: "Khoản hoàn cần được quản lý vận hành duyệt trước khi chi.");
 
             var refundBankName = appRow.SellerId.HasValue ? appRow.RefundBankName : appRow.BankName;
             var refundBankHolder = appRow.SellerId.HasValue ? appRow.RefundBankHolder : appRow.BankHolder;
@@ -1651,10 +1664,10 @@ public static partial class KioskApplications
             await audit.ExecuteNonQueryAsync(ct);
 
             return Results.Ok(new KioskRefundBankResponse(refundBankName, refundBankHolder, clearAccount, refundContactPhone));
-        }).RequireAuthorization("Admin").WithTags("KioskOnboarding").Produces<KioskRefundBankResponse>();
+        }).RequireAuthorization("OperationsManager").WithTags("KioskOnboarding").Produces<KioskRefundBankResponse>();
 
-        // 23c. Admin: Upload manual refund transfer proof
-        PrivateEvidence.DescribeUpload(app.MapPost("/api/admin/kiosk-applications/{id:guid}/refund/evidence/upload", async (
+        // 23c. Operations Manager: Upload manual refund transfer proof
+        PrivateEvidence.DescribeUpload(app.MapPost("/api/operations/kiosk-applications/{id:guid}/refund/evidence/upload", async (
             Guid id,
             HttpContext http,
             FloraDbContext db,
@@ -1669,10 +1682,10 @@ public static partial class KioskApplications
                 return Results.Problem(statusCode: 409, detail: "Chỉ tải chứng từ khi khoản hoàn đang chờ chi.");
 
             return await PrivateEvidence.UploadAsync(http, media, tickets, "confirm_refund", PrivateEvidence.AdminBinding(actor.ToString(), id), ct);
-        }).RequireAuthorization("Admin").WithMetadata(new RequestSizeLimitAttribute(CloudinaryMedia.MaximumBytes)).Produces<EvidenceUploadResponse>());
+        }).RequireAuthorization("OperationsManager").WithMetadata(new RequestSizeLimitAttribute(CloudinaryMedia.MaximumBytes)).Produces<EvidenceUploadResponse>());
 
-        // 23d. Admin: Fetch refund payout proof image
-        app.MapGet("/api/admin/kiosk-applications/{id:guid}/refund/proof/{attachmentId:guid}", async (
+        // 23d. Operations Manager: Fetch refund payout proof image
+        app.MapGet("/api/operations/kiosk-applications/{id:guid}/refund/proof/{attachmentId:guid}", async (
             Guid id,
             Guid attachmentId,
             HttpContext http,
@@ -1686,10 +1699,10 @@ public static partial class KioskApplications
             if (appRow is null) return Results.NotFound();
 
             return await ServeAttachmentFile(data, media, id, attachmentId, "PROOF", ct);
-        }).RequireAuthorization("Admin").WithTags("KioskOnboarding");
+        }).RequireAuthorization("OperationsManager").WithTags("KioskOnboarding");
 
-        // 24. Admin: Approve refund
-        app.MapPost("/api/admin/kiosk-applications/{id:guid}/refund/approve", async (
+        // 24. Operations Manager: Approve refund
+        app.MapPost("/api/operations/kiosk-applications/{id:guid}/refund/approve", async (
             Guid id,
             HttpContext http,
             FloraDbContext db,
@@ -1730,10 +1743,10 @@ public static partial class KioskApplications
             {
                 return Results.Problem(statusCode: 409, detail: ex.MessageText);
             }
-        }).RequireAuthorization("Admin").WithTags("KioskOnboarding");
+        }).RequireAuthorization("OperationsManager").WithTags("KioskOnboarding");
 
-        // 25. Admin: Confirm refund payout with proof reference
-        app.MapPost("/api/admin/kiosk-applications/{id:guid}/refund/confirm", async (
+        // 25. Operations Manager: Confirm refund payout with proof reference
+        app.MapPost("/api/operations/kiosk-applications/{id:guid}/refund/confirm", async (
             Guid id,
             ConfirmKioskRefundRequest input,
             HttpContext http,
@@ -1811,7 +1824,7 @@ public static partial class KioskApplications
                 await transaction.RollbackAsync(ct);
                 return Results.Problem(statusCode: 400, detail: ex.MessageText);
             }
-        }).RequireAuthorization("Admin").WithTags("KioskOnboarding");
+        }).RequireAuthorization("OperationsManager").WithTags("KioskOnboarding");
     }
 
     private static KioskApplicationResponse MapApplication(
@@ -1827,7 +1840,7 @@ public static partial class KioskApplications
             row.CustomerId,
             row.PackageId,
             row.PackageName ?? "Kiosk theo nhu cầu",
-            row.AnnualFee.GetValueOrDefault(10000),
+            row.AnnualFee.GetValueOrDefault(),
             row.TotalSlots.GetValueOrDefault(2),
             row.ShopName,
             row.Phone,

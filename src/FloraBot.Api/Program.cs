@@ -300,7 +300,8 @@ app.Use(async (http, next) =>
         bodyLimit.MaxRequestBodySize = 8 * 1024 * 1024;
     http.Response.Headers["X-Content-Type-Options"] = "nosniff";
     http.Response.Headers["Referrer-Policy"] = "no-referrer";
-    if (http.Request.Path.StartsWithSegments("/api/auth") || http.Request.Path.StartsWithSegments("/api/account") || http.Request.Path.StartsWithSegments("/api/member") || http.Request.Path.StartsWithSegments("/api/kiosks") || http.Request.Path.StartsWithSegments("/api/receipts") || http.Request.Path.StartsWithSegments("/api/admin/refunds") ||
+    if (http.Request.Path.StartsWithSegments("/api/auth") || http.Request.Path.StartsWithSegments("/api/account") || http.Request.Path.StartsWithSegments("/api/member") || http.Request.Path.StartsWithSegments("/api/kiosks") || http.Request.Path.StartsWithSegments("/api/receipts") || http.Request.Path.StartsWithSegments("/api/operations/refunds") || http.Request.Path.StartsWithSegments("/api/operations/kiosk-applications") ||
+        http.Request.Path.StartsWithSegments("/api/operations/flows/admin_refund") || http.Request.Path.StartsWithSegments("/api/operations/flows/create_refund") || http.Request.Path.StartsWithSegments("/api/operations/flows/approve_refund") || http.Request.Path.StartsWithSegments("/api/operations/flows/confirm_refund") ||
         http.Request.Path.StartsWithSegments("/api/admin/flows/reconcile_gateway") || http.Request.Path.StartsWithSegments("/api/admin/flows/reconcile_daily"))
         http.Response.Headers.CacheControl = "no-store";
     if (http.Request.Path.StartsWithSegments("/hub") && http.Request.Headers.Origin.Count > 0)
