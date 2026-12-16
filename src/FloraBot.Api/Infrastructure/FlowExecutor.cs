@@ -73,6 +73,12 @@ public sealed class FlowExecutor(NpgsqlDataSource dataSource, IDataProtectionPro
             var invalidReceipt = await Modules.Ordering.ReceiptAccess.CheckAsync(connection, transaction, args, ct);
             if (invalidReceipt is not null) return invalidReceipt;
         }
+        if (scope == "operations")
+        {
+            await using var managerCheck = new NpgsqlCommand("SELECT flow.require_operations_manager(@actor)", connection, transaction);
+            managerCheck.Parameters.AddWithValue("actor", Guid.Parse(actor!));
+            await managerCheck.ExecuteNonQueryAsync(ct);
+        }
         // Authorization and flow run under one transaction; selected resources are locked against reassignment.
         var denied = await ResourceAccess.CheckAsync(connection, transaction, user, name, args, ct);
         if (denied is not null) return denied;

@@ -797,113 +797,6 @@
     "setReturning": false
   },
   {
-    "name": "admin_refund",
-    "module": "Payment",
-    "scope": "admin",
-    "params": [
-      {
-        "name": "p_order",
-        "type": "uuid",
-        "optional": false
-      },
-      {
-        "name": "p_admin",
-        "type": "uuid",
-        "optional": false
-      },
-      {
-        "name": "p_amount",
-        "type": "bigint",
-        "optional": false
-      },
-      {
-        "name": "p_reason",
-        "type": "text",
-        "optional": false
-      }
-    ],
-    "setReturning": false
-  },
-  {
-    "name": "create_refund",
-    "module": "Payment",
-    "scope": "admin",
-    "params": [
-      {
-        "name": "p_order",
-        "type": "uuid",
-        "optional": false
-      },
-      {
-        "name": "p_amount",
-        "type": "bigint",
-        "optional": false
-      },
-      {
-        "name": "p_reason",
-        "type": "text",
-        "optional": false
-      },
-      {
-        "name": "p_approver",
-        "type": "uuid",
-        "optional": false
-      },
-      {
-        "name": "p_gateway",
-        "type": "text",
-        "optional": true
-      }
-    ],
-    "setReturning": false
-  },
-  {
-    "name": "approve_refund",
-    "module": "Payment",
-    "scope": "admin",
-    "params": [
-      {
-        "name": "p_refund",
-        "type": "uuid",
-        "optional": false
-      },
-      {
-        "name": "p_admin",
-        "type": "uuid",
-        "optional": false
-      }
-    ],
-    "setReturning": false
-  },
-  {
-    "name": "confirm_refund",
-    "module": "Payment",
-    "scope": "admin",
-    "params": [
-      {
-        "name": "p_refund",
-        "type": "uuid",
-        "optional": false
-      },
-      {
-        "name": "p_admin",
-        "type": "uuid",
-        "optional": false
-      },
-      {
-        "name": "p_proof_url",
-        "type": "text",
-        "optional": false
-      },
-      {
-        "name": "p_now",
-        "type": "timestamptz",
-        "optional": true
-      }
-    ],
-    "setReturning": false
-  },
-  {
     "name": "reconcile_gateway",
     "module": "Payment",
     "scope": "admin",
@@ -938,6 +831,113 @@
       }
     ],
     "setReturning": true
+  },
+  {
+    "name": "admin_refund",
+    "module": "Payment",
+    "scope": "operations",
+    "params": [
+      {
+        "name": "p_order",
+        "type": "uuid",
+        "optional": false
+      },
+      {
+        "name": "p_admin",
+        "type": "uuid",
+        "optional": false
+      },
+      {
+        "name": "p_amount",
+        "type": "bigint",
+        "optional": false
+      },
+      {
+        "name": "p_reason",
+        "type": "text",
+        "optional": false
+      }
+    ],
+    "setReturning": false
+  },
+  {
+    "name": "create_refund",
+    "module": "Payment",
+    "scope": "operations",
+    "params": [
+      {
+        "name": "p_order",
+        "type": "uuid",
+        "optional": false
+      },
+      {
+        "name": "p_amount",
+        "type": "bigint",
+        "optional": false
+      },
+      {
+        "name": "p_reason",
+        "type": "text",
+        "optional": false
+      },
+      {
+        "name": "p_approver",
+        "type": "uuid",
+        "optional": false
+      },
+      {
+        "name": "p_gateway",
+        "type": "text",
+        "optional": true
+      }
+    ],
+    "setReturning": false
+  },
+  {
+    "name": "approve_refund",
+    "module": "Payment",
+    "scope": "operations",
+    "params": [
+      {
+        "name": "p_refund",
+        "type": "uuid",
+        "optional": false
+      },
+      {
+        "name": "p_admin",
+        "type": "uuid",
+        "optional": false
+      }
+    ],
+    "setReturning": false
+  },
+  {
+    "name": "confirm_refund",
+    "module": "Payment",
+    "scope": "operations",
+    "params": [
+      {
+        "name": "p_refund",
+        "type": "uuid",
+        "optional": false
+      },
+      {
+        "name": "p_admin",
+        "type": "uuid",
+        "optional": false
+      },
+      {
+        "name": "p_proof_url",
+        "type": "text",
+        "optional": false
+      },
+      {
+        "name": "p_now",
+        "type": "timestamptz",
+        "optional": true
+      }
+    ],
+    "setReturning": false
   },
   {
     "name": "ai_suggest",

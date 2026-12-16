@@ -19,7 +19,7 @@ public static class AdminRefundsRead
 {
     public static void MapAdminRefundsRead(this WebApplication app)
     {
-        app.MapGet("/api/admin/refunds", async (string? status, int? page, Guid? orderId,
+        app.MapGet("/api/operations/refunds", async (string? status, int? page, Guid? orderId,
             FloraDbContext db, HttpContext http, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
@@ -35,9 +35,9 @@ public static class AdminRefundsRead
             var orders = await RefundDestinations.OrdersAsync(db, rows.Where(x => x.OrderId.HasValue).Select(x => x.OrderId!.Value).Distinct().ToArray(), ct);
             var approvers = await AdminApprovers.ReadAsync(db, rows.Where(x => x.ApprovedBy.HasValue).Select(x => x.ApprovedBy!.Value).Distinct().ToArray(), ct);
             return Results.Ok(new AdminRefundPage(rows.Take(25).Select(x => Map(x, orders, approvers)).ToList(), number, rows.Count > 25));
-        }).RequireAuthorization("Admin").Produces<AdminRefundPage>();
+        }).RequireAuthorization("OperationsManager").Produces<AdminRefundPage>();
 
-        app.MapGet("/api/admin/refunds/{refundId:guid}", async (Guid refundId, FloraDbContext db,
+        app.MapGet("/api/operations/refunds/{refundId:guid}", async (Guid refundId, FloraDbContext db,
             IDataProtectionProvider protection, HttpContext http, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
@@ -63,15 +63,15 @@ public static class AdminRefundsRead
             await transaction.CommitAsync(ct);
             return Results.Ok(new AdminRefundDetail(mapped, pending ? destination is null ? "NEEDS_UPDATE" : "READY" : "NOT_APPLICABLE",
                 pending && mapped.RequiresApproval, canAccess, canReviewSellerTransfer));
-        }).RequireAuthorization("Admin").Produces<AdminRefundDetail>();
+        }).RequireAuthorization("OperationsManager").Produces<AdminRefundDetail>();
 
-        app.MapPost("/api/admin/refunds/{refundId:guid}/bank-details", async (Guid refundId, FloraDbContext db,
+        app.MapPost("/api/operations/refunds/{refundId:guid}/bank-details", async (Guid refundId, FloraDbContext db,
             IDataProtectionProvider protection, HttpContext http, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
             var actor = Guid.Parse(http.User.FindFirstValue("sub")!);
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
-            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT flow.require_active_admin({actor})", ct);
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT flow.require_operations_manager({actor})", ct);
             // Match confirm_refund's payment-then-order lock order; never reveal a paid destination.
             var row = await db.Payments.FromSqlInterpolated($"SELECT * FROM payment.payments WHERE id={refundId} AND kind='REFUND' FOR UPDATE")
                 .AsNoTracking().SingleOrDefaultAsync(ct);
@@ -79,14 +79,14 @@ public static class AdminRefundsRead
             if (row.Status != "PENDING") return Results.Conflict(new { detail = "Khoản hoàn không còn chờ chi." });
             var approvers = await AdminApprovers.ReadAsync(db, row.ApprovedBy.HasValue ? [row.ApprovedBy.Value] : [], ct);
             if (!row.ApprovedBy.HasValue || !approvers.Contains(row.ApprovedBy.Value))
-                return Results.Conflict(new { detail = "Khoản hoàn tự động cần quản trị viên duyệt trước khi chi." });
+                return Results.Conflict(new { detail = "Khoản hoàn tự động cần quản lý vận hành duyệt trước khi chi." });
             if (row.ApprovedBy == actor) return Results.Conflict(new { detail = "Người chi phải khác người duyệt." });
             var bank = await RefundDestinations.ReadAsync(db, row.OrderId, protection, true, ct);
             if (bank is null) return Results.Conflict(new { detail = "Chưa có tài khoản nhận hoàn hợp lệ. Khách cần cập nhật qua biên nhận." });
             await BankAccessAudit.RecordRefundAsync(db, actor, refundId, ct);
             await transaction.CommitAsync(ct);
             return Results.Ok(bank);
-        }).RequireAuthorization("Admin").Produces<RefundBankResponse>();
+        }).RequireAuthorization("OperationsManager").Produces<RefundBankResponse>();
     }
 
     private static AdminRefundResponse Map(Data.Entities.Payment row, Dictionary<Guid, RefundOrderSummary> orders, HashSet<Guid> approvers) =>

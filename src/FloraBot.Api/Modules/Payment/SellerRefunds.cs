@@ -348,7 +348,7 @@ public static class SellerRefunds
                 {
                     await reader.CloseAsync();
                     await tx.RollbackAsync(ct);
-                    return Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: "Khoản hoàn tiền cần được quản trị viên duyệt trước khi xem thông tin tài khoản.");
+                    return Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: "Khoản hoàn tiền cần được quản lý vận hành duyệt trước khi xem thông tin tài khoản.");
                 }
 
                 if (reader.IsDBNull(4) || reader.IsDBNull(5) || reader.IsDBNull(6))
@@ -542,7 +542,7 @@ public static class SellerRefunds
                 {
                     await reader.CloseAsync();
                     await tx.RollbackAsync(ct);
-                    return Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: "Khoản hoàn tiền cần được quản trị viên duyệt trước khi gửi xác nhận chuyển khoản.");
+                    return Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: "Khoản hoàn tiền cần được quản lý vận hành duyệt trước khi gửi xác nhận chuyển khoản.");
                 }
 
                 if (reader.IsDBNull(5) || reader.IsDBNull(6) || reader.IsDBNull(7))
@@ -799,7 +799,7 @@ public static class SellerRefunds
         })
         .RequireAuthorization("Seller", "SameSeller")
         .WithTags("Payment")
-        .WithSummary("Gửi thông tin xác nhận chuyển khoản hoàn tiền trực tiếp của người bán (chờ Admin duyệt)")
+        .WithSummary("Gửi thông tin xác nhận chuyển khoản hoàn tiền trực tiếp của người bán (chờ quản lý vận hành duyệt)")
         .Produces<SellerRefundTransferSubmissionResponse>()
         .ProducesProblem(StatusCodes.Status400BadRequest)
         .ProducesProblem(StatusCodes.Status401Unauthorized)
@@ -807,8 +807,8 @@ public static class SellerRefunds
         .ProducesProblem(StatusCodes.Status404NotFound)
         .ProducesProblem(StatusCodes.Status409Conflict);
 
-        // 6. Admin inspection endpoint: GET /api/admin/refunds/{refundId}/seller-submission
-        app.MapGet("/api/admin/refunds/{refundId:guid}/seller-submission", async (
+        // 6. Operations Manager inspection endpoint
+        app.MapGet("/api/operations/refunds/{refundId:guid}/seller-submission", async (
             Guid refundId,
             NpgsqlDataSource data,
             HttpContext http,
@@ -818,7 +818,7 @@ public static class SellerRefunds
 
             await using var conn = await data.OpenConnectionAsync(ct);
             if (!Guid.TryParse(http.User.FindFirstValue("sub"), out var actor)) return Results.Unauthorized();
-            await using (var active = new NpgsqlCommand("SELECT 1 FROM identity.users WHERE id=@actor AND role='ADMIN' AND status='ACTIVE'", conn))
+            await using (var active = new NpgsqlCommand("SELECT 1 FROM identity.users WHERE id=@actor AND role='OPERATIONS_MANAGER' AND status='ACTIVE'", conn))
             {
                 active.Parameters.AddWithValue("actor", actor);
                 if (await active.ExecuteScalarAsync(ct) is null) return Results.Forbid();
@@ -874,11 +874,11 @@ public static class SellerRefunds
                 ReviewedAt = reader.IsDBNull(18) ? null : (DateTime?)reader.GetDateTime(18)
             });
         })
-        .RequireAuthorization("Admin")
+        .RequireAuthorization("OperationsManager")
         .WithTags("Payment")
-        .WithSummary("Admin xem chi tiết chuyển khoản hoàn tiền trực tiếp của người bán gửi duyệt");
+        .WithSummary("Quản lý vận hành xem chi tiết chuyển khoản hoàn tiền trực tiếp của người bán gửi duyệt");
 
-        app.MapPost("/api/admin/refunds/{refundId:guid}/seller-submission/reject", async (
+        app.MapPost("/api/operations/refunds/{refundId:guid}/seller-submission/reject", async (
             Guid refundId, RejectSellerRefundEvidenceRequest input, NpgsqlDataSource data,
             HttpContext http, CancellationToken ct) =>
         {
@@ -889,7 +889,7 @@ public static class SellerRefunds
                 return Results.Problem(statusCode: 400, detail: "Lý do từ chối phải có 5–1000 ký tự.");
             await using var conn = await data.OpenConnectionAsync(ct);
             await using var tx = await conn.BeginTransactionAsync(ct);
-            await using (var active = new NpgsqlCommand("SELECT 1 FROM identity.users WHERE id=@actor AND role='ADMIN' AND status='ACTIVE' FOR SHARE", conn, tx))
+            await using (var active = new NpgsqlCommand("SELECT 1 FROM identity.users WHERE id=@actor AND role='OPERATIONS_MANAGER' AND status='ACTIVE' FOR SHARE", conn, tx))
             {
                 active.Parameters.AddWithValue("actor", actor);
                 if (await active.ExecuteScalarAsync(ct) is null) return Results.Forbid();
@@ -943,7 +943,7 @@ public static class SellerRefunds
             }
             await tx.CommitAsync(ct);
             return Results.Ok(new { refundId, submissionId, status = "REJECTED", reason });
-        }).RequireAuthorization("Admin").WithTags("Payment")
+        }).RequireAuthorization("OperationsManager").WithTags("Payment")
           .ProducesProblem(400).ProducesProblem(401).ProducesProblem(403).ProducesProblem(409);
     }
 
