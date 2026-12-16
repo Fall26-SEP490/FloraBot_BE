@@ -169,7 +169,10 @@ builder.Services.AddScoped<PortalNotifier>();
 builder.Services.AddScoped<CustomerSellerChatNotifier>();
 builder.Services.AddSingleton<JobRunner>();
 if (builder.Configuration.GetValue("JOBS_ENABLED", !builder.Environment.IsEnvironment("Testing")))
+{
     builder.Services.AddHostedService<FloraJobs>();
+    builder.Services.AddHostedService<RentalExpiry>();
+}
 var protection = builder.Services.AddDataProtection();
 // Versioned publish directories change ContentRootPath. Keep the Data Protection
 // application discriminator configurable so deployments can pin the legacy value

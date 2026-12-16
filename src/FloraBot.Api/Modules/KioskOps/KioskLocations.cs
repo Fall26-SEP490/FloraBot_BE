@@ -97,7 +97,7 @@ public static class KioskLocations
             }
 
             var candidates = await db.Kiosks.AsNoTracking()
-                .Where(k => k.Status != "DISABLED" &&
+                .Where(k => k.Status != "DISABLED" && (k.RentalTypeId == null || k.SellerId != null) &&
                             k.Latitude != null &&
                             k.Longitude != null &&
                             k.Address != null &&
@@ -236,7 +236,7 @@ public static class KioskLocations
     {
         return await db.Kiosks.AsNoTracking()
             .AnyAsync(k => k.Id == kioskId &&
-                           k.Status != "DISABLED" &&
+                           k.Status != "DISABLED" && (k.RentalTypeId == null || k.SellerId != null) &&
                            k.Status != "MAINTENANCE" &&
                            k.Address != null &&
                            k.Address.Trim() != "" &&

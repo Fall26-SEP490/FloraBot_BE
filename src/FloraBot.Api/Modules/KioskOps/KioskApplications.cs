@@ -247,6 +247,7 @@ public static partial class KioskApplications
 
     public static void MapKioskApplications(this WebApplication app)
     {
+        RentalBoard(app);
         // 1. Customer: Apply for annual kiosk lease
         app.MapPost("/api/member/kiosk-applications", async (
             CreateKioskApplicationRequest input,
@@ -425,6 +426,11 @@ public static partial class KioskApplications
 
             if (!appRow.PaymentId.HasValue) return Results.Problem(statusCode: 500);
 
+            await using var deadline = data.CreateCommand("SELECT floor(extract(epoch FROM deadline))::bigint FROM kiosk_ops.rental_requests WHERE application_id=@app");
+            deadline.Parameters.AddWithValue("app", id);
+            var expiresAt = await deadline.ExecuteScalarAsync(ct) as long?;
+            if (expiresAt <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+                return Results.Problem(statusCode: 409, detail: "Đã hết thời gian giữ tủ. Vui lòng đăng ký lại.");
             await using var reserve = data.CreateCommand("SELECT flow.reserve_gateway_order(@id)");
             reserve.Parameters.AddWithValue("id", appRow.PaymentId.Value);
             var orderCode = (long)(await reserve.ExecuteScalarAsync(ct))!;
@@ -433,7 +439,7 @@ public static partial class KioskApplications
 
             try
             {
-                var result = await PayOsPaymentLinks.CreateAsync(data, gateway, appRow.PaymentId.Value, orderCode, amount, ct);
+                var result = await PayOsPaymentLinks.CreateAsync(data, gateway, appRow.PaymentId.Value, orderCode, amount, ct, expiresAt);
                 await using var save = data.CreateCommand("SELECT flow.set_payment_checkout_url(@id, @url, @actor, @appId)");
                 save.Parameters.AddWithValue("url", result.CheckoutUrl);
                 save.Parameters.AddWithValue("id", appRow.PaymentId.Value);
@@ -863,7 +869,7 @@ public static partial class KioskApplications
                 .OrderBy(k => k.Status == "DISABLED").ThenBy(k => k.Code)
                 .Select(k => new
                 {
-                    k.Id, k.Code, k.Name, k.Address, k.Region, k.Status, k.SellerId, k.AnnualRentalPrice,
+                    k.Id, k.Code, k.Name, k.Address, k.Region, k.Status, k.SellerId, k.RentalTypeId, k.AnnualRentalPrice,
                     k.Latitude, k.Longitude,
                     ShopName = db.Sellers.Where(s => s.Id == k.SellerId).Select(s => s.ShopName).FirstOrDefault(),
                     TotalSlots = k.Slots.Count,
@@ -878,7 +884,7 @@ public static partial class KioskApplications
             return Results.Ok(inventory.Select(k =>
             {
                 var archived = k.Status == "DISABLED";
-                var canManageOffer = !archived && k.SellerId == null &&
+                var canManageOffer = k.RentalTypeId == null && !archived && k.SellerId == null &&
                     !k.IsReserved && !k.HasActiveRental && !k.HasUnavailableSlot;
                 var rentalStatus = archived ? "ARCHIVED" : k.SellerId.HasValue ? "RENTED"
                     : k.IsReserved ? "RESERVED" : "UNRENTED";
@@ -1103,6 +1109,10 @@ public static partial class KioskApplications
             if (input.AnnualRentalPrice is <= 0 or > 9_007_199_254_740_991)
                 return Results.Problem(statusCode: 400, detail: "Giá thuê năm phải là số nguyên dương hợp lệ.");
 
+            await using var typed = data.CreateCommand("SELECT rental_type_id IS NOT NULL FROM kiosk_ops.kiosks WHERE id=@id");
+            typed.Parameters.AddWithValue("id", id);
+            if (await typed.ExecuteScalarAsync(ct) is true)
+                return Results.Problem(statusCode: 409, detail: "Vui lòng chỉnh sửa trong mục Loại tủ.");
             await using var command = data.CreateCommand("SELECT flow.update_manager_rental_kiosk(@id,@name,@address,@region,@lat,@lon,@walk,@pre,@price,@actor)");
             command.Parameters.AddWithValue("id", id);
             command.Parameters.AddWithValue("name", input.Name.Trim());
