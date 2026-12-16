@@ -119,6 +119,7 @@ public static class ManagerKioskAssignments
             }
             await tx.CommitAsync(ct);
             return Results.Ok(new KioskManagerAssignment(kioskId, kioskCode, input.ManagerId, managerName, DateTime.UtcNow));
-        }).RequireAuthorization("Admin").WithTags("KioskOps").Produces<KioskManagerAssignment>();
+        }).RequireAuthorization("Admin").WithTags("KioskOps").Produces<KioskManagerAssignment>()
+          .WithDescription("For later reassignment or unassignment. The creating Operations Manager is assigned automatically by the existing kiosk creation APIs.");
     }
 }

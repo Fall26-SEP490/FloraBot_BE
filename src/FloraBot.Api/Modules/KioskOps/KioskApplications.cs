@@ -1068,18 +1068,15 @@ public static partial class KioskApplications
             try
             {
                 kioskId = (Guid)(await command.ExecuteScalarAsync(ct))!;
-                if (application is null || provisioning.Enabled)
-                {
-                    await using var assignment = new NpgsqlCommand("""
-                        INSERT INTO kiosk_ops.manager_kiosks(manager_id,kiosk_id) VALUES(@actor,@kiosk);
-                        SELECT flow.audit(@actor,'KIOSK_MANAGER_AUTO_ASSIGNED','kiosks',@kiosk,'{}'::jsonb);
-                        """, connection, transaction);
-                    assignment.Parameters.AddWithValue("actor", actor);
-                    assignment.Parameters.AddWithValue("kiosk", kioskId);
-                    await assignment.ExecuteNonQueryAsync(ct);
-                    if (provisioning.Enabled)
-                        await provisioning.EnqueueAsync(connection, transaction, kioskId, actor, ct);
-                }
+                await using var assignment = new NpgsqlCommand("""
+                    INSERT INTO kiosk_ops.manager_kiosks(manager_id,kiosk_id) VALUES(@actor,@kiosk);
+                    SELECT flow.audit(@actor,'KIOSK_MANAGER_AUTO_ASSIGNED','kiosks',@kiosk,'{}'::jsonb);
+                    """, connection, transaction);
+                assignment.Parameters.AddWithValue("actor", actor);
+                assignment.Parameters.AddWithValue("kiosk", kioskId);
+                await assignment.ExecuteNonQueryAsync(ct);
+                if (provisioning.Enabled)
+                    await provisioning.EnqueueAsync(connection, transaction, kioskId, actor, ct);
                 await transaction.CommitAsync(ct);
             }
             catch (PostgresException ex) when (ex.SqlState == "23505")
@@ -1099,7 +1096,7 @@ public static partial class KioskApplications
                 provisioning.Enabled ? new Esp32ProvisioningStatus("PENDING", null, 0, null) : null,
                 application?.AnnualFee ?? input.AnnualRentalPrice));
         }).RequireAuthorization("OperationsManager").WithTags("KioskOnboarding").Produces<EnrollKioskResponse>(201)
-          .WithDescription("Manager tạo kiosk mở cho thuê bằng address, coordinates, walkInSlots, preorderSlots và annualRentalPrice; giá là giá tổng năm riêng cho kiosk. Có thể tiếp tục enroll theo applicationId trong luồng cũ. Kiosk được tạo OFFLINE; provisioning state tách biệt trạng thái ONLINE. API key chỉ trả một lần, không trả bí mật ESP32 trong response.");
+          .WithDescription("Manager tạo kiosk mở cho thuê bằng address, coordinates, walkInSlots, preorderSlots và annualRentalPrice; giá là giá tổng năm riêng cho kiosk. Có thể tiếp tục enroll theo applicationId trong luồng cũ. Manager tạo tủ được tự gán quyền xem cấu hình ESP32; không cần Admin phân công ban đầu. Kiosk được tạo OFFLINE; provisioning state tách biệt trạng thái ONLINE. API key chỉ trả một lần, không trả bí mật ESP32 trong response.");
 
         // Operations Manager: update an unassigned rental kiosk offer. Physical identities stay immutable.
         app.MapPut("/api/operations/kiosks/{id:guid}", async (
