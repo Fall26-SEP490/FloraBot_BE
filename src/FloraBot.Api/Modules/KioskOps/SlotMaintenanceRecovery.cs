@@ -274,6 +274,18 @@ public sealed partial class SlotMaintenanceService
                 : !hasFlower ? "RENTED_EMPTY"
                 : bouquetStatus == "STOCKED" && sellable && session.PreviousSlotStatus == "STOCKED"
                     ? "STOCKED" : "PENDING_REMOVAL";
+            // INC-03: ending a Seller session does not certify that a faulty door is repaired.
+            if (!preorderRetrieval && !qualityPreorder)
+            {
+                command.CommandText = """
+                    SELECT 1 FROM kiosk_ops.slot_maintenance_incidents link
+                    JOIN ordering.disputes d ON d.id=link.incident_id
+                    WHERE link.session_id=@session AND d.kiosk_id=@kiosk AND d.slot_id=@slot
+                      AND d.kind='DEVICE_FAULT' AND d.status='OPEN'
+                    FOR SHARE OF d
+                    """;
+                if (await command.ExecuteScalarAsync(ct) is not null) slotStatus = "FAULT";
+            }
             var watermark = await TransactionChanges.WatermarkAsync(connection, transaction, ct);
             command.Parameters.AddWithValue("status", slotStatus);
             command.Parameters.AddWithValue("hasFlower", hasFlower);

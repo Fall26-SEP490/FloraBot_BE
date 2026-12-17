@@ -46,7 +46,7 @@ public static class StaffIncidentResolution
                     "42501" => Results.Forbid(),
                     "P0002" => Results.NotFound(),
                     "40001" or "23505" => Results.Problem(statusCode: 409, detail: "Công việc hoặc sự cố đã thay đổi. Tải lại để kiểm tra kết quả trước khi tiếp tục."),
-                    _ => Results.Problem(statusCode: 400, detail: "Chưa thể đóng sự cố. Kiểm tra báo cáo và khoản hoàn tiền đang chờ; liên hệ quản trị viên để xử lý.")
+                    _ => Results.Problem(statusCode: 400, detail: "Chưa gửi được báo cáo. Kiểm tra nội dung và trạng thái công việc.")
                 };
             }
         }).RequireAuthorization("Technician").Produces<StaffIncidentResolutionResult>();

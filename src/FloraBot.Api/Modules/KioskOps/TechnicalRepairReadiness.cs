@@ -12,11 +12,13 @@ public static class TechnicalRepairReadiness
         ["TASK_VERSION_CONFLICT"] = "Công việc đã đổi phiên bản. Tải lại chi tiết trước khi gửi tiếp.",
         ["REPAIR_APPROVAL_REQUIRED"] = "Chưa có quyền sửa hợp lệ. Liên hệ Seller để duyệt quyền sửa.",
         ["REPAIR_DOOR_CYCLE_REQUIRED"] = "Còn lệnh hoặc chu kỳ cửa chưa được xác nhận đóng. Kiểm tra cửa và phản hồi thiết bị.",
+        ["REPAIR_SENSOR_NOT_ENROLLED"] = "Ô chưa xác minh đủ cảm biến cửa và cảm biến hoa. Kiểm tra cấu hình cảm biến của ô trước khi xin quyền sửa.",
         ["REPAIR_SENSOR_STALE"] = "Tín hiệu kết nối hoặc cảm biến chưa đủ mới. Kiểm tra thiết bị rồi tải lại.",
         ["REPAIR_SENSOR_MISMATCH"] = "Cảm biến không khớp tồn kho. Đối chiếu hoa thực tế trước khi gửi báo cáo.",
         ["REPAIR_SLOT_STATE_CONFLICT"] = "Trạng thái ô chưa phù hợp để nghiệm thu. Quản lý vận hành cần kiểm tra ô và phiên thao tác.",
         ["REPAIR_SESSION_RECOVERY_REQUIRED"] = "Ô đang khóa bởi phiên thao tác. Quản lý vận hành cần kiểm tra và khôi phục phiên đủ điều kiện.",
-        ["REPAIR_EVIDENCE_REQUIRED"] = "Cần ảnh kiểm tra gắn với công việc và báo cáo xác minh sau phục hồi."
+        ["REPAIR_SLOT_ALREADY_ASSIGNED"] = "Ô này đã có công việc sửa chữa. Kiểm tra mục Đã phân công trước khi giao thêm.",
+        ["REPAIR_EVIDENCE_REQUIRED"] = "Cần ảnh minh chứng hợp lệ do kỹ thuật viên được giao tải lên cho công việc này."
     };
 
     public static IResult Problem(string code) => Results.Problem(statusCode: 409,
@@ -38,13 +40,19 @@ public static class TechnicalRepairReadiness
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
         if (await StaffTaskAccess.Lock(connection, transaction, taskId, http, ct, readOnly: true) is null) return Results.NotFound();
         await using var command = new NpgsqlCommand("""
-            SELECT flow.technical_repair_blocker(t.id),ms.id,ms.stage,
+            SELECT CASE WHEN b.code IN ('REPAIR_SENSOR_STALE','REPAIR_APPROVAL_REQUIRED')
+                  AND t.status='IN_PROGRESS' AND NOT EXISTS (
+                    SELECT 1 FROM kiosk_ops.slots s JOIN kiosk_ops.slot_sensor_capabilities c
+                      ON c.slot_id=s.id AND c.kiosk_id=s.kiosk_id AND c.relay_channel=s.relay_channel
+                    WHERE s.id=d.slot_id AND s.kiosk_id=t.kiosk_id AND c.enabled AND c.door_verified AND c.presence_verified)
+                THEN 'REPAIR_SENSOR_NOT_ENROLLED' ELSE b.code END,ms.id,ms.stage,
               ARRAY(SELECT u.cmd_id FROM kiosk_ops.unlock_tokens u WHERE u.slot_id=d.slot_id
                 AND (u.status IN ('ISSUED','SENT','ACKED','OPENED')
                   OR (u.door_opened_at IS NOT NULL AND u.door_closed_at IS NULL)
                   OR EXISTS(SELECT 1 FROM kiosk_ops.mqtt_inbox i WHERE i.cmd_id=u.cmd_id AND i.disposition='PENDING'))
                 ORDER BY u.issued_at,u.cmd_id)
             FROM kiosk_ops.staff_tasks t JOIN ordering.disputes d ON d.id=t.incident_id AND d.slot_id IS NOT NULL
+            CROSS JOIN LATERAL (SELECT flow.technical_repair_blocker(t.id) AS code) b
             LEFT JOIN LATERAL (SELECT id,stage FROM kiosk_ops.slot_maintenance_sessions
                 WHERE slot_id=d.slot_id AND stage NOT IN ('Completed','Recovered') ORDER BY updated_at DESC,id DESC LIMIT 1) ms ON true
             WHERE t.id=@task AND t.kind='INCIDENT'

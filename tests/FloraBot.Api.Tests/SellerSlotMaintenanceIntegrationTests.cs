@@ -113,9 +113,11 @@ public sealed class SellerSlotMaintenanceIntegrationTests(ApiFactory factory) : 
     }
 
     [Theory]
-    [InlineData(true, "STOCKED")]
-    [InlineData(false, "RENTED_EMPTY")]
-    public async Task AssignedManagerRecoversExpiredMaintenanceAfterPhysicalCheck(bool originalRemains, string expectedStatus)
+    [InlineData(true, "STOCKED", false)]
+    [InlineData(false, "RENTED_EMPTY", false)]
+    [InlineData(true, "FAULT", true)]
+    [InlineData(false, "FAULT", true)]
+    public async Task AssignedManagerRecoversExpiredMaintenanceAfterPhysicalCheck(bool originalRemains, string expectedStatus, bool openFault)
     {
         var f = await SetupAsync();
         using var seller = Client(f);
@@ -155,6 +157,13 @@ public sealed class SellerSlotMaintenanceIntegrationTests(ApiFactory factory) : 
         manager.DefaultRequestHeaders.Authorization = new("Bearer", factory.Token("OPERATIONS_MANAGER", userId: managerId));
         using var outsider = factory.CreateClient();
         outsider.DefaultRequestHeaders.Authorization = new("Bearer", factory.Token("OPERATIONS_MANAGER", userId: outsiderId));
+        if (openFault)
+            await Sql("""
+                WITH incident AS (
+                    INSERT INTO ordering.disputes(id,kind,kiosk_id,slot_id,reason)
+                    VALUES(gen_random_uuid(),'DEVICE_FAULT',@kiosk,@slot,'Door failed during removal') RETURNING id)
+                INSERT INTO kiosk_ops.slot_maintenance_incidents(session_id,incident_id) SELECT @session,id FROM incident
+                """);
         var path = $"/api/operations/kiosks/{f.Kiosk}/slots/{f.Slot}/maintenance-recovery";
         var input = new RecoverMaintenanceRequest(true, originalRemains ? "ORIGINAL_BOUQUET" : "EMPTY",
             f.Bouquet, "Đã kiểm tra tại tủ");
@@ -1074,6 +1083,19 @@ public sealed class SellerSlotMaintenanceIntegrationTests(ApiFactory factory) : 
         var reportBody = await reportResp.Content.ReadFromJsonAsync<SlotMaintenanceSessionResponse>();
         Assert.Equal("NeedsInspection", reportBody!.Stage);
         Assert.Equal("Cua bi ket khong the mo duoc", reportBody.InspectionReason);
+        using var again = await client.PostAsJsonAsync(
+            $"/api/me/kiosks/{f.Kiosk}/slots/{f.Slot}/maintenance-sessions/{sessionId}/report-issue",
+            new ReportIssueRequest("Da kiem tra lai nhung cua van ket"));
+        again.EnsureSuccessStatusCode();
+        await using var history = factory.Services.GetRequiredService<NpgsqlDataSource>().CreateCommand("""
+            SELECT count(*) FROM notify.audit_logs a
+            JOIN kiosk_ops.slot_maintenance_incidents l ON l.incident_id=a.entity_id
+            WHERE l.session_id=@session AND a.action='DEVICE_FAULT_REASON_UPDATED'
+              AND a.payload->>'previousReason' LIKE '%Cua bi ket khong the mo duoc'
+              AND a.payload->>'reason' LIKE '%Da kiem tra lai nhung cua van ket'
+            """);
+        history.Parameters.AddWithValue("session", sessionId);
+        Assert.Equal(1L, await history.ExecuteScalarAsync());
     }
 
     [Fact]

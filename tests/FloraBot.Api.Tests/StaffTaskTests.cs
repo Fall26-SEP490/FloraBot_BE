@@ -196,15 +196,35 @@ public sealed class StaffTaskTests
         Assert.Equal(HttpStatusCode.BadRequest, (await staff.PostAsJsonAsync(path, start with { Status = "COMPLETED" })).StatusCode);
         (await staff.PostAsJsonAsync(path, start)).EnsureSuccessStatusCode();
         Assert.Equal(HttpStatusCode.Conflict, (await staff.PostAsJsonAsync(path, start)).StatusCode);
-        (await staff.PostAsJsonAsync(path, new TransitionStaffTask(2, "SUBMITTED", "Door inspection finished; awaiting review"))).EnsureSuccessStatusCode();
+        var report = new StaffIncidentResolutionInput(Guid.NewGuid(), 2, "Door inspection finished; awaiting review");
+        var submit = detailsPath + "/resolve-incident";
+        Assert.Equal(HttpStatusCode.Conflict, (await staff.PostAsJsonAsync(path, new TransitionStaffTask(2, "SUBMITTED", report.Report))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await staff.PostAsJsonAsync(submit, report)).StatusCode);
+        await using var photo = data.CreateCommand("""
+            INSERT INTO notify.attachments(owner_service,owner_type,owner_id,phase,file_url,mime_type,size_bytes,sha256,uploaded_by)
+            VALUES('kiosk_ops','staff_task',@task,'EVIDENCE','evidence/test.jpg','image/jpeg',100,repeat('a',64),@staff)
+            """);
+        photo.Parameters.AddWithValue("task", taskId);
+        photo.Parameters.AddWithValue("staff", staffId);
+        await photo.ExecuteNonQueryAsync();
+        (await staff.PostAsJsonAsync(submit, report)).EnsureSuccessStatusCode();
+        (await staff.PostAsJsonAsync(submit, report)).EnsureSuccessStatusCode();
+        await using var pending = data.CreateCommand("SELECT status FROM ordering.disputes WHERE id=@incident");
+        pending.Parameters.AddWithValue("incident", incident);
+        Assert.Equal("OPEN", await pending.ExecuteScalarAsync());
         Assert.Equal(HttpStatusCode.BadRequest, (await staff.PostAsJsonAsync(path, new TransitionStaffTask(3, "COMPLETED", "Approve own work is forbidden"))).StatusCode);
-        (await admin.PostAsJsonAsync($"/api/admin/staff-tasks/{taskId}/transition", new TransitionStaffTask(3, "COMPLETED", "Report reviewed by administrator"))).EnsureSuccessStatusCode();
+        var review = $"/api/operations/staff-tasks/{taskId}/transition";
+        (await manager.PostAsJsonAsync(review, new TransitionStaffTask(3, "IN_PROGRESS", "Please check the door again"))).EnsureSuccessStatusCode();
+        Assert.Equal("OPEN", await pending.ExecuteScalarAsync());
+        (await staff.PostAsJsonAsync(submit, report with { Id = Guid.NewGuid(), Version = 4 })).EnsureSuccessStatusCode();
+        Assert.Equal("OPEN", await pending.ExecuteScalarAsync());
+        (await manager.PostAsJsonAsync(review, new TransitionStaffTask(5, "COMPLETED", "Report reviewed by manager"))).EnsureSuccessStatusCode();
         Assert.Equal("COMPLETED", Assert.Single((await staff.GetFromJsonAsync<StaffTaskPage>("/api/staff/tasks"))!.Items).Status);
-        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync($"/api/admin/staff-tasks/{taskId}/reassign", new ReassignStaffTask(4, otherId, "Closed task must not be reassigned"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync($"/api/admin/staff-tasks/{taskId}/reassign", new ReassignStaffTask(6, otherId, "Closed task must not be reassigned"))).StatusCode);
         var completed = (await admin.GetFromJsonAsync<StaffTaskDetail>($"/api/admin/staff-tasks/{taskId}"))!;
-        Assert.Equal(4, completed.History.Count);
+        Assert.Equal(6, completed.History.Count);
         Assert.Equal("COMPLETED", completed.History[0].ToStatus);
-        Assert.Equal("Task admin", completed.History[0].ActorName);
+        Assert.Equal("Task manager", completed.History[0].ActorName);
         Assert.Equal("Door inspection finished; awaiting review", completed.History[1].Report);
         Assert.Empty((await staff.GetFromJsonAsync<StaffTaskDetail>(detailsPath + "?page=2"))!.History);
         await using var historySeed = data.CreateCommand("SELECT flow.audit(@actor,'STAFF_TASK_UPDATED','staff_tasks',@task,jsonb_build_object('report','Historical fixture entry '||n)) FROM generate_series(1,26) n");
@@ -213,11 +233,11 @@ public sealed class StaffTaskTests
         var firstHistory = (await staff.GetFromJsonAsync<StaffTaskDetail>(detailsPath))!;
         var secondHistory = (await staff.GetFromJsonAsync<StaffTaskDetail>(detailsPath + "?page=2"))!;
         Assert.Equal(25, firstHistory.History.Count); Assert.True(firstHistory.HasMore);
-        Assert.Equal(5, secondHistory.History.Count); Assert.False(secondHistory.HasMore);
+        Assert.Equal(7, secondHistory.History.Count); Assert.False(secondHistory.HasMore);
         Assert.Empty(firstHistory.History.Select(x => x.Id).Intersect(secondHistory.History.Select(x => x.Id)));
         await using var check = data.CreateCommand("SELECT status FROM ordering.disputes WHERE id=@id");
         check.Parameters.AddWithValue("id", incident);
-        Assert.Equal("OPEN", await check.ExecuteScalarAsync());
+        Assert.Equal("RESOLVED_FIXED", await check.ExecuteScalarAsync());
         Assert.Equal(HttpStatusCode.Forbidden, (await staff.GetAsync("/api/admin/refunds")).StatusCode);
         await using var revoke = data.CreateCommand("UPDATE identity.users SET status='LOCKED' WHERE id=@id");
         revoke.Parameters.AddWithValue("id", staffId); await revoke.ExecuteNonQueryAsync();

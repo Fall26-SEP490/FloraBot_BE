@@ -1157,12 +1157,27 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
                 {
                     incidentId = id;
                     await using var updateIncident = new NpgsqlCommand("""
-                        UPDATE ordering.disputes SET reason=@reason, updated_at=CURRENT_TIMESTAMP
-                        WHERE id=@incident AND kind='DEVICE_FAULT' AND status='OPEN'
+                        WITH previous AS MATERIALIZED (
+                            SELECT id,reason FROM ordering.disputes
+                            WHERE id=@incident AND kind='DEVICE_FAULT' AND status='OPEN'
+                              AND kiosk_id=@kiosk AND slot_id=@slot FOR UPDATE
+                        ), changed AS (
+                            UPDATE ordering.disputes d SET reason=@reason, updated_at=CURRENT_TIMESTAMP
+                            FROM previous p WHERE d.id=p.id RETURNING d.id,p.reason AS old_reason
+                        )
+                        SELECT flow.audit(@actor,'DEVICE_FAULT_REASON_UPDATED','disputes',id,
+                            jsonb_build_object('sessionId',@session,'previousReason',old_reason,'reason',@reason))
+                        FROM changed
                         """, connection, transaction);
                     updateIncident.Parameters.AddWithValue("reason", incidentReason);
                     updateIncident.Parameters.AddWithValue("incident", incidentId);
-                    await updateIncident.ExecuteNonQueryAsync(ct);
+                    updateIncident.Parameters.AddWithValue("session", sessionId);
+                    updateIncident.Parameters.AddWithValue("actor", actorId);
+                    updateIncident.Parameters.AddWithValue("kiosk", kioskId);
+                    updateIncident.Parameters.AddWithValue("slot", slotId);
+                    await using var updated = await updateIncident.ExecuteReaderAsync(ct);
+                    if (!await updated.ReadAsync(ct))
+                        return Results.Problem(statusCode: 409, detail: "Phiếu sự cố đã thay đổi. Tải lại phiên trước khi báo lỗi.");
                 }
                 else
                 {
