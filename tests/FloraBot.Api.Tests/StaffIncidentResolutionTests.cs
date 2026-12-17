@@ -47,6 +47,19 @@ public sealed class StaffIncidentResolutionTests(ApiFactory factory) : IClassFix
         staff.DefaultRequestHeaders.Authorization = new("Bearer", factory.Token("TECHNICIAN", userId: staffId));
         other.DefaultRequestHeaders.Authorization = new("Bearer", factory.Token("TECHNICIAN", userId: otherId));
         (await admin.PostAsJsonAsync("/api/admin/staff-tasks", new AssignStaffTask(task, staffId, "INCIDENT", kiosk, null, incident, "Inspect door and record repair findings"))).EnsureSuccessStatusCode();
+        var another = Guid.NewGuid();
+        await using var second = data.CreateCommand("""
+            INSERT INTO ordering.disputes(id,kind,kiosk_id,slot_id,reason)
+            VALUES(@id,'DEVICE_FAULT',@kiosk,@slot,'Second report for the same slot')
+            """);
+        second.Parameters.AddWithValue("id", another);
+        second.Parameters.AddWithValue("kiosk", kiosk);
+        second.Parameters.AddWithValue("slot", slot);
+        await second.ExecuteNonQueryAsync();
+        var duplicate = await admin.PostAsJsonAsync("/api/admin/staff-tasks",
+            new AssignStaffTask(Guid.NewGuid(), otherId, "INCIDENT", kiosk, null, another, "Inspect the same slot again"));
+        Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+        Assert.Contains("REPAIR_SLOT_ALREADY_ASSIGNED", await duplicate.Content.ReadAsStringAsync());
         var path = $"/api/staff/tasks/{task}/resolve-incident";
         var input = new StaffIncidentResolutionInput(Guid.NewGuid(), 2, "Door has been repaired and inspected on site");
         Assert.Equal(HttpStatusCode.Forbidden, (await admin.PostAsJsonAsync(path, input)).StatusCode);

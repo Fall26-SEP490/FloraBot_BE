@@ -204,6 +204,9 @@ public static class StaffTasks
                 SELECT 1 FROM kiosk_ops.staff_tasks t JOIN ordering.disputes d ON d.id=t.incident_id
                 WHERE t.id=@id AND t.kind='INCIDENT' AND d.slot_id IS NOT NULL)
                 THEN flow.accept_technical_repair(@id,@actor,@version,@report)
+                WHEN @status='COMPLETED' AND EXISTS (
+                    SELECT 1 FROM kiosk_ops.staff_tasks WHERE id=@id AND kind='INCIDENT')
+                THEN flow.accept_kiosk_incident(@id,@actor,@version,@report)
                 ELSE flow.transition_staff_task(@id,@actor,@version,@status,@report)
             END
             WHERE (@status NOT IN ('SUBMITTED', 'COMPLETED') OR NOT EXISTS (
@@ -213,8 +216,8 @@ public static class StaffTasks
                   AND NOT EXISTS(SELECT 1 FROM kiosk_ops.quality_replacements qr WHERE qr.task_id=@id
                     AND qr.state IN ('CANCELLED','EXPIRED') AND (session.id IS NULL OR session.stage='Recovered'))
             )) AND (@status<>'SUBMITTED' OR NOT EXISTS (
-                SELECT 1 FROM kiosk_ops.staff_tasks task JOIN ordering.disputes incident ON incident.id=task.incident_id
-                WHERE task.id=@id AND task.kind='INCIDENT' AND incident.slot_id IS NOT NULL))
+                SELECT 1 FROM kiosk_ops.staff_tasks task
+                WHERE task.id=@id AND task.kind='INCIDENT'))
             """);
         command.Parameters.AddWithValue("id", taskId); command.Parameters.AddWithValue("actor", Actor(http));
         command.Parameters.AddWithValue("version", input.Version); command.Parameters.AddWithValue("status", input.Status);
