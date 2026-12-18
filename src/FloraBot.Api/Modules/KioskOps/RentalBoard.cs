@@ -10,6 +10,8 @@ using NpgsqlTypes;
 
 namespace FloraBot.Api.Modules.KioskOps;
 
+public sealed record CollectionInput(string Reason, bool Extend);
+
 public sealed record RentalActionResponse(Guid Id)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -20,6 +22,33 @@ public static partial class KioskApplications
 {
     private static void RentalBoard(WebApplication app)
     {
+        app.MapGet("/api/kiosk-leases", async (HttpContext http, NpgsqlDataSource data, CancellationToken ct) =>
+        {
+            http.Response.Headers.CacheControl = "no-store";
+            await using var cmd = data.CreateCommand("SELECT flow.lease_board(@actor)::text");
+            cmd.Parameters.AddWithValue("actor", Actor(http));
+            return Results.Text((string)(await cmd.ExecuteScalarAsync(ct))!, "application/json");
+        }).RequireAuthorization(p => p.RequireRole("SELLER", "OPERATIONS_MANAGER", "SELLER_STAFF")
+            .RequireAssertion(c => !c.User.HasClaim(x => x.Type == "kiosk_id"))).Produces<JsonArray>();
+
+        app.MapPost("/api/operations/kiosks/{id:guid}/collection", async (Guid id, CollectionInput input, HttpContext http,
+            NpgsqlDataSource data, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(input.Reason) || input.Reason.Trim().Length is < 10 or > 500)
+                return Results.BadRequest();
+            await using var cmd = data.CreateCommand("SELECT flow.manage_collection(@actor,@id,@reason,@extend)");
+            cmd.Parameters.AddWithValue("actor", Actor(http));
+            cmd.Parameters.AddWithValue("id", id);
+            cmd.Parameters.AddWithValue("reason", input.Reason.Trim());
+            cmd.Parameters.AddWithValue("extend", input.Extend);
+            try { return Results.Ok(new { id = await cmd.ExecuteScalarAsync(ct) }); }
+            catch (PostgresException ex) when (ex.SqlState == "42501") { return Results.Forbid(); }
+            catch (PostgresException ex) when (ex.SqlState is "P0002" or "23505")
+            { return Results.Problem(statusCode: 409, detail: "Kiểm tra thời hạn và lịch sử gia hạn thu hồi."); }
+            catch (PostgresException ex) when (ex.SqlState == "P0001")
+            { return Results.Problem(statusCode: 409, detail: ex.MessageText); }
+        }).RequireAuthorization("OperationsManager");
+
         var group = app.MapGroup("/api/kiosk-rentals").WithTags("KioskOnboarding")
             .RequireAuthorization(policy => policy.RequireRole("SELLER", "CUSTOMER", "ADMIN", "OPERATIONS_MANAGER")
                 .RequireAssertion(c => !c.User.HasClaim(x => x.Type == "kiosk_id")));
@@ -86,8 +115,48 @@ public static partial class KioskApplications
     }
 }
 
-internal sealed class RentalExpiry(NpgsqlDataSource data, ILogger<RentalExpiry> log) : BackgroundService
+internal sealed class RentalExpiry(NpgsqlDataSource data, IServiceScopeFactory services, ILogger<RentalExpiry> log) : BackgroundService
 {
+    private async Task NotifyAsync(CancellationToken ct)
+    {
+        using var scope = services.CreateScope();
+        if (scope.ServiceProvider.GetRequiredService<EmailSettings>().Provider == EmailProvider.Disabled) return;
+        var delivery = scope.ServiceProvider.GetRequiredService<EmailDelivery>();
+        await using var cmd = data.CreateCommand("""
+            SELECT a.sid,u.id,u.email,k.code,a.notice FROM flow.lease_alerts a
+            JOIN kiosk_ops.kiosks k ON k.id=a.id
+            JOIN flow.lease_window w ON w.id=a.id AND w.sid=a.sid
+              AND w.ends >= (SELECT (value #>> '{}')::timestamptz FROM kiosk_ops.system_settings WHERE key='lease_workflow_since')
+            JOIN identity.users u ON u.status='ACTIVE' AND
+              ((u.seller_id=a.seller_id AND u.role='SELLER') OR
+               (u.role='OPERATIONS_MANAGER' AND EXISTS(SELECT FROM kiosk_ops.manager_kiosks mk WHERE mk.kiosk_id=a.id AND mk.manager_id=u.id)
+                AND (a.notice LIKE 'Quá 24%' OR a.notice LIKE 'Hết thời gian%' OR a.notice LIKE 'Đơn đã%')))
+            WHERE NOT EXISTS(SELECT FROM notify.lease_email_log l WHERE l.event_id=a.sid AND l.recipient=u.id AND l.notice=a.notice)
+              AND NOT flow.is_kiosk_terminating(a.id)
+              AND a.notice NOT LIKE 'Còn tối đa 7 ngày%'
+            LIMIT 40
+            """);
+        await using var rows = await cmd.ExecuteReaderAsync(ct);
+        while (await rows.ReadAsync(ct))
+        {
+            if (rows.IsDBNull(2) || !EmailSettings.IsAddress(rows.GetString(2))) continue;
+            var notice = rows.GetString(4);
+            var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(notice)));
+            try
+            {
+                await delivery.SendOnceAsync($"lease:{rows.GetGuid(0)}:{rows.GetGuid(1)}:{key}",
+                    new TransactionalEmail(rows.GetString(2), "FloraBot – Thông báo về tủ hoa", $"Tủ {rows.GetString(3)}. {notice} Mở FloraBot để xem chi tiết."), ct);
+                await using var mark = data.CreateCommand("INSERT INTO notify.lease_email_log(event_id,recipient,notice) VALUES(@e,@u,@n) ON CONFLICT DO NOTHING");
+                mark.Parameters.AddWithValue("e", rows.GetGuid(0));
+                mark.Parameters.AddWithValue("u", rows.GetGuid(1));
+                mark.Parameters.AddWithValue("n", notice);
+                await mark.ExecuteNonQueryAsync(ct);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            { log.LogWarning("Lease reminder deferred ({Kind})", ex.GetType().Name); }
+        }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
@@ -95,10 +164,11 @@ internal sealed class RentalExpiry(NpgsqlDataSource data, ILogger<RentalExpiry> 
         {
             try
             {
-                await using var cmd = data.CreateCommand("SELECT flow.expire_rentals()");
+                await using var cmd = data.CreateCommand("SELECT flow.expire_rentals(); SELECT flow.close_expired_quotes()");
                 await cmd.ExecuteNonQueryAsync(stoppingToken);
+                await NotifyAsync(stoppingToken);
             }
-            catch (NpgsqlException ex) { log.LogWarning("Rental expiration unavailable ({State})", ex.SqlState); }
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested) { log.LogWarning("Rental expiration unavailable ({Kind})", ex.GetType().Name); }
         }
     }
 }

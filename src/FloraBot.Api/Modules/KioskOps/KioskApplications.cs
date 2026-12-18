@@ -151,7 +151,8 @@ public sealed record AdminKioskRefundSummary(
     string? RefundReason,
     string Status,
     Guid? RefundApprovedBy,
-    DateTime CreatedAt
+    DateTime CreatedAt,
+    string? DestinationIssue = null
 );
 
 public static partial class KioskApplications
@@ -219,12 +220,22 @@ public static partial class KioskApplications
     private sealed record PersonalRefundDestination(string BankName, string Holder, string Account,
         string Phone, string PersonalCipher);
 
+    private static string? RefundIssue(User? owner, Guid? seller, PersonalRefundDestination? personal)
+    {
+        if (owner is null || owner.SellerId != seller || owner.Role != "SELLER" || owner.Status != "ACTIVE")
+            return "Kiểm tra tài khoản đã đăng ký thuê và shop sở hữu.";
+        if (string.IsNullOrWhiteSpace(owner.Profile?.BankName)) return "Chủ shop cần thêm ngân hàng trong hồ sơ cá nhân.";
+        if (string.IsNullOrWhiteSpace(owner.Profile.AccountHolder)) return "Thiếu tên chủ tài khoản cá nhân.";
+        if (string.IsNullOrWhiteSpace(owner.Profile.AccountEncrypted)) return "Thiếu số tài khoản cá nhân.";
+        if (personal is null) return "Không xác minh được số tài khoản. Chủ shop cần lưu lại thông tin ngân hàng cá nhân.";
+        return PhoneRegex().IsMatch(personal.Phone) ? null : "Chủ shop cần cập nhật số điện thoại trong hồ sơ cá nhân.";
+    }
+
     private static PersonalRefundDestination? ReadPersonalRefundDestination(User? owner, Guid? sellerId,
         IDataProtectionProvider protection)
     {
         if (owner is null || sellerId is null || owner.Role != "SELLER" || owner.Status != "ACTIVE"
             || owner.SellerId != sellerId || owner.Profile is not { } profile
-            || string.IsNullOrWhiteSpace(owner.Phone) || !PhoneRegex().IsMatch(owner.Phone)
             || string.IsNullOrWhiteSpace(profile.BankName) || profile.BankName.Length > 120
             || profile.BankName.Any(char.IsControl)
             || string.IsNullOrWhiteSpace(profile.AccountHolder) || profile.AccountHolder.Length > 120
@@ -237,7 +248,7 @@ public static partial class KioskApplications
             if (!SellerBankInput.ValidAccount(account) || !string.Equals(profile.AccountLast4, account[^4..], StringComparison.Ordinal))
                 return null;
             return new PersonalRefundDestination(profile.BankName, profile.AccountHolder, account,
-                owner.Phone, profile.AccountEncrypted);
+                owner.Phone ?? "", profile.AccountEncrypted);
         }
         catch (CryptographicException)
         {
@@ -1602,21 +1613,23 @@ public static partial class KioskApplications
                         ? x.RefundBankName is not null && x.RefundBankHolder is not null
                           && CanReadProtectedAccount(x.RefundBankAccountNoEnc, protection)
                           && x.RefundContactPhone is not null && PhoneRegex().IsMatch(x.RefundContactPhone)
-                        : personal is not null
+                        : RefundIssue(owner, x.SellerId, personal) is null
                     : x.BankName is not null && x.BankHolder is not null
                       && CanReadProtectedAccount(x.BankAccountNoEnc, protection);
                 return new AdminKioskRefundSummary(
                 x.Id,
                 x.ShopName,
                 x.AnnualFee.GetValueOrDefault(),
-                ready ? bankName : null,
-                ready ? bankHolder : null,
-                ready ? suffix : null,
+                ready || personal is not null ? bankName : null,
+                ready || personal is not null ? bankHolder : null,
+                ready || personal is not null ? suffix : null,
                 ready,
                 x.ReviewNote ?? x.ReworkReason,
                 x.Status,
                 x.RefundApprovedBy,
-                x.CreatedAt
+                x.CreatedAt,
+                ready ? null : x.SellerId.HasValue && !x.RefundApprovedBy.HasValue
+                    ? RefundIssue(owner, x.SellerId, personal) : "Hãy kiểm tra thông tin nhận tiền đã lưu trong hồ sơ hoàn."
                 );
             }).ToList();
 
@@ -1725,9 +1738,8 @@ public static partial class KioskApplications
                 var owner = await db.Users.AsNoTracking().Include(x => x.Profile)
                     .SingleOrDefaultAsync(x => x.Id == appRow.CustomerId, ct);
                 personal = ReadPersonalRefundDestination(owner, appRow.SellerId, protection);
-                if (personal is null)
-                    return Results.Problem(statusCode: 409,
-                        detail: "Seller cần cập nhật số điện thoại và tài khoản ngân hàng hợp lệ trong hồ sơ cá nhân trước khi duyệt hoàn tiền.");
+                if (RefundIssue(owner, appRow.SellerId, personal) is string issue)
+                    return Results.Problem(statusCode: 409, detail: issue);
             }
 
             var actor = Actor(http);

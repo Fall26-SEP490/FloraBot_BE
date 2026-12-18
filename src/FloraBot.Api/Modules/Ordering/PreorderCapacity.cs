@@ -50,10 +50,11 @@ public static class PreorderCapacity
                     total_capacity::integer,
                     occupied_count::integer,
                     available_capacity::integer,
-                    status_code::text
+                    status_code::text, EXISTS(SELECT FROM flow.lease_window w WHERE w.id=@kiosk AND w.cutoff<@pickup)
                 FROM flow.get_kiosk_preorder_availability(@kiosk)
                 """, connection);
             cmd.Parameters.AddWithValue("kiosk", kioskId);
+            cmd.Parameters.AddWithValue("pickup", pickupAt?.UtcDateTime ?? DateTime.UtcNow);
 
             await using var reader = await cmd.ExecuteReaderAsync(ct);
             if (!await reader.ReadAsync(ct))
@@ -69,6 +70,12 @@ public static class PreorderCapacity
             var occupiedCount = reader.GetInt32(5);
             var availableCapacity = reader.GetInt32(6);
             var statusCode = reader.GetString(7);
+            if (reader.GetBoolean(8))
+            {
+                statusCode = "PICKUP_UNAVAILABLE";
+                isAvailable = false;
+                availableCapacity = 0;
+            }
 
             if (statusCode == "KIOSK_NOT_FOUND")
             {
@@ -77,6 +84,7 @@ public static class PreorderCapacity
 
             var message = statusCode switch
             {
+                "PICKUP_UNAVAILABLE" => "Chọn giờ sớm hơn hoặc chọn tủ khác.",
                 "AVAILABLE" => "Kiosk sẵn sàng nhận đơn đặt trước (ước tính khả dụng).",
                 "CAPACITY_EXHAUSTED" => "Kiosk đã hết sức chứa đặt trước (ước tính khả dụng).",
                 "NO_PREORDER_SLOTS" => "Kiosk chưa có ô đặt trước.",

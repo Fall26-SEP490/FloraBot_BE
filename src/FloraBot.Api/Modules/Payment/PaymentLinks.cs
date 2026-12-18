@@ -20,6 +20,14 @@ public static class PaymentLinks
                     var pending = await SubscriptionPayments.PendingPaymentAsync(connection, transaction, sellerId, subscriptionId, ct);
                     if (pending is null) return Results.NotFound();
                     paymentId = pending.Value;
+                    await using var expired = new NpgsqlCommand("""
+                        SELECT EXISTS(SELECT FROM identity.subscriptions s
+                          JOIN flow.lease_window w ON w.id=s.kiosk_id AND w.seller_id=s.seller_id
+                          WHERE s.id=@id AND (public.app_now()>=w.collect_by OR flow.is_kiosk_terminating(w.id)))
+                        """, connection, transaction);
+                    expired.Parameters.AddWithValue("id", subscriptionId);
+                    if (await expired.ExecuteScalarAsync(ct) is true)
+                        return Results.Conflict(new { message = "Tủ đã quá hạn thu hồi hoặc đang chấm dứt hợp đồng." });
                     await using var find = new NpgsqlCommand("SELECT amount FROM payment.payments WHERE id=@id AND status='PENDING' AND kind='CHARGE' AND gateway='PAYOS'", connection, transaction);
                     find.Parameters.AddWithValue("id", paymentId);
                     if (await find.ExecuteScalarAsync(ct) is not long price) return Results.NotFound();

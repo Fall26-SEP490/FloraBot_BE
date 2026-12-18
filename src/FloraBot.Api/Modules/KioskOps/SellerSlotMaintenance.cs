@@ -660,7 +660,7 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
                 input.Id, kioskId, slotId, actionUpper, auth.Slot.Status, stageStr, cmdId, expiresAt15);
             return Results.Ok(ToResponse(createdRow));
         }
-        catch (PostgresException ex) when (ex.SqlState == "P0001" && ex.MessageText.StartsWith("Cần giữ ô trống", StringComparison.Ordinal))
+        catch (PostgresException ex) when (ex.SqlState == "P0001" && (ex.MessageText.StartsWith("Cần giữ ô trống", StringComparison.Ordinal) || ex.MessageText.StartsWith("Tủ đã hết thời gian", StringComparison.Ordinal)))
         {
             return Results.Problem(statusCode: 409, detail: ex.MessageText);
         }
