@@ -152,7 +152,7 @@ END $$;
 
 -- Preserve existing function signatures, ACLs and custom business rules. Abort on incompatible definitions.
 DO $patch$
-DECLARE r record; body text;
+DECLARE r record; body text; needle text; replacement text;
 BEGIN
  FOR r IN SELECT * FROM (VALUES
  ('rental_action',2,$a$b->>'encrypted') RETURNING id INTO result;$a$,$a$b->>'encrypted') RETURNING id INTO result;
@@ -178,12 +178,23 @@ BEGIN
  ('complete_kiosk_termination',4,'FROM ordering.orders WHERE kiosk_id = v_kiosk_id AND status IN (''AWAITING_PAYMENT'', ''PAID'', ''DISPENSING'')',
  'FROM ordering.orders o WHERE o.kiosk_id = v_kiosk_id AND o.status IN (''AWAITING_PAYMENT'', ''PAID'', ''DISPENSING'') AND NOT EXISTS(SELECT FROM ordering.preorder_retrievals rr WHERE rr.order_id=o.id AND rr.state IN (''STORE_READY'',''COLLECTED''))'),
  ('complete_kiosk_termination',4,'FROM ordering.web_requests WHERE kiosk_id = v_kiosk_id AND state IN (''REQUESTED'', ''QUOTED'', ''ORDERED'')',
- 'FROM ordering.web_requests w WHERE w.kiosk_id = v_kiosk_id AND (w.state IN (''REQUESTED'', ''QUOTED'') OR (w.state=''ORDERED'' AND EXISTS (SELECT FROM ordering.orders o WHERE o.id=w.order_id AND o.status IN (''PAID'',''DISPENSING'',''AWAITING_PAYMENT''))))')
+ 'FROM ordering.web_requests w WHERE w.kiosk_id = v_kiosk_id AND (w.state IN (''REQUESTED'', ''QUOTED'') OR (w.state=''ORDERED'' AND EXISTS (SELECT FROM ordering.orders o WHERE o.id=w.order_id AND o.status IN (''PAID'',''DISPENSING'',''AWAITING_PAYMENT''))))'),
+ ('complete_kiosk_termination',4,$a$UPDATE kiosk_ops.kiosks SET seller_id = NULL, updated_at = v_now
+  WHERE id = v_kiosk_id AND seller_id = v_seller_id;$a$,$a$UPDATE kiosk_ops.kiosks SET seller_id = NULL, updated_at = v_now
+  WHERE id = v_kiosk_id AND seller_id = v_seller_id;
+  IF EXISTS (SELECT FROM kiosk_ops.kiosks WHERE id=v_kiosk_id AND rental_type_id IS NOT NULL AND seller_id IS NULL) THEN
+    UPDATE kiosk_ops.kiosks SET warehouse_state='STOCK',status='OFFLINE',updated_at=v_now WHERE id=v_kiosk_id AND seller_id IS NULL AND rental_type_id IS NOT NULL;
+    PERFORM set_config('florabot.manager_rental_inventory_update',p_manager::text,true);
+    UPDATE kiosk_ops.slots SET zone='WALK_IN',row_version=row_version+1,updated_at=v_now WHERE kiosk_id=v_kiosk_id AND status='FREE';
+    PERFORM set_config('florabot.manager_rental_inventory_update','',true);
+  END IF;$a$),
  ) x(fn,argc,needle,replacement)
  LOOP
  SELECT replace(pg_get_functiondef(oid),chr(13),'') INTO STRICT body FROM pg_proc WHERE proname=r.fn AND pronargs=r.argc AND pronamespace='flow'::regnamespace;
- IF strpos(body,r.needle)=0 THEN RAISE EXCEPTION 'Verify function % before upgrading',r.fn; END IF;
- EXECUTE replace(body,r.needle,r.replacement);
+ needle:=replace(r.needle,chr(13),'');
+ replacement:=replace(r.replacement,chr(13),'');
+ IF strpos(body,needle)=0 THEN RAISE EXCEPTION 'Verify function % before upgrading',r.fn; END IF;
+ EXECUTE replace(body,needle,replacement);
  END LOOP;
 END $patch$;
 
