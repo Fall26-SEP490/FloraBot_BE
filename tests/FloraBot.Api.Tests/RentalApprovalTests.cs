@@ -7,6 +7,23 @@ namespace FloraBot.Api.Tests;
 public class RentalApprovalTests
 {
     [Theory]
+    [InlineData(1, 0)]
+    [InlineData(2, 1)]
+    [InlineData(4, 2)]
+    [InlineData(5, 2)]
+    [InlineData(6, 3)]
+    [InlineData(50, 25)]
+    public void RentalLayoutIgnoresClientChoice(int capacity, int walk)
+    {
+        var request = new JsonObject { ["action"] = "request" };
+        KioskApplications.SetInitialRentalLayout(request, capacity);
+        Assert.Equal(walk, request["walk"]!.GetValue<int>());
+        request["walk"] = capacity;
+        KioskApplications.SetInitialRentalLayout(request, capacity);
+        Assert.Equal(walk, request["walk"]!.GetValue<int>());
+    }
+
+    [Theory]
     [InlineData("HN", "HN")]
     [InlineData(null, "HCM")]
     public void ApprovalUsesOnlyStoredDetails(string? region, string expected)

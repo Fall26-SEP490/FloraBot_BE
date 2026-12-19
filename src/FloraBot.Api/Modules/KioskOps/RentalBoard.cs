@@ -20,6 +20,12 @@ public sealed record RentalActionResponse(Guid Id)
 
 public static partial class KioskApplications
 {
+    internal static void SetInitialRentalLayout(JsonObject request, int slots)
+    {
+        // The remaining slots are preorders, including any odd slot.
+        request["walk"] = slots / 2;
+    }
+
     internal static JsonObject ApprovalFromRequest(JsonObject input, Guid requestId, string address,
         double latitude, double longitude, string? region)
     {
@@ -107,6 +113,16 @@ public static partial class KioskApplications
             input.Remove("account");
             try
             {
+                if (Field("action") == "request")
+                {
+                    if (!Guid.TryParse(Field("id"), out var rentalTypeId)) return Results.BadRequest();
+                    await using var capacity = data.CreateCommand(
+                        "SELECT slots FROM kiosk_ops.rental_types WHERE id=@type AND enabled");
+                    capacity.Parameters.AddWithValue("type", rentalTypeId);
+                    if (await capacity.ExecuteScalarAsync(ct) is not int slots)
+                        return Results.Problem(statusCode: 409, detail: "Loại tủ không còn nhận đăng ký. Vui lòng chọn loại khác.");
+                    SetInitialRentalLayout(input, slots);
+                }
                 if (Field("action") == "add")
                 {
                     if (!Guid.TryParse(Field("id"), out var typeId) || !int.TryParse(Field("count"), out var count))
