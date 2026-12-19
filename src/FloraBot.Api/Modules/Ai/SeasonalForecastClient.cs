@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 
 namespace FloraBot.Api.Modules.Ai;
 
-public sealed class SeasonalForecastClient(HttpClient client, IConfiguration config)
+public sealed class SeasonalForecastClient(HttpClient client, IConfiguration config, ILogger<SeasonalForecastClient>? logger = null)
 {
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -134,7 +134,11 @@ public sealed class SeasonalForecastClient(HttpClient client, IConfiguration con
             reqMessage.Content = JsonContent.Create(request, options: Json);
 
             using var response = await client.SendAsync(reqMessage, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-            if (!response.IsSuccessStatusCode) return null;
+            if (!response.IsSuccessStatusCode)
+            {
+                logger?.LogWarning("Seasonal forecast failed, upstream HTTP {Status}", (int)response.StatusCode);
+                return null;
+            }
 
             await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
             using var buffer = new MemoryStream();
@@ -148,11 +152,18 @@ public sealed class SeasonalForecastClient(HttpClient client, IConfiguration con
 
             var result = JsonSerializer.Deserialize<UpstreamForecastResponse>(buffer.ToArray(), Json);
             if (!ValidateResponse(result, request, expectedProductIds, expectedForecastStart, expectedForecastEnd, expectedSeason))
+            {
+                logger?.LogWarning("Seasonal forecast failed response validation");
                 return null;
+            }
 
             return result;
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            logger?.LogWarning("Seasonal forecast timed out");
+            return null;
+        }
         catch (HttpRequestException) { return null; }
         catch (IOException) { return null; }
         catch (JsonException) { return null; }

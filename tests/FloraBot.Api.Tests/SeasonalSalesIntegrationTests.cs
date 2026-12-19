@@ -497,7 +497,7 @@ public sealed class SeasonalSalesIntegrationTests(ApiFactory factory) : IClassFi
         Assert.NotEmpty(fallbackData!.Warnings);
         var fallbackItem = Assert.Single(fallbackData.Products);
         Assert.Null(fallbackItem.ForecastInvoiceCount);
-        Assert.Equal("INSUFFICIENT_HISTORY", fallbackItem.ModelStatus);
+        Assert.Equal("SERVICE_UNAVAILABLE", fallbackItem.ModelStatus);
         Assert.Equal("FALLBACK", fallbackItem.ExplanationSource);
 
         // 2. Upstream unknown product ID -> rejected by ValidateResponse -> falls back

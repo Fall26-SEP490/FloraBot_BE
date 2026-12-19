@@ -12,10 +12,9 @@ public sealed record FlowerChatSuggestion(Guid Id, Guid ProductId, Guid KioskId,
     string? ShopName, string? KioskName, double? DistanceKm);
 public sealed record FlowerChatResponse(string Intent, string Message, IReadOnlyList<FlowerChatSuggestion> Suggestions);
 
-public sealed class FlowerChat(HttpClient client, IConfiguration config, NpgsqlDataSource data)
+public sealed class FlowerChat(HttpClient client, IConfiguration config, NpgsqlDataSource data, ILogger<FlowerChat> logger)
 {
     private const string Redirect = "FloraBot có thể giúp bạn chọn hoa, tìm mẫu theo dịp hoặc hướng dẫn đặt hoa. Bạn muốn mình gợi ý theo dịp hay ngân sách ạ?";
-    private const string Unavailable = "FloraBot chưa thể tư vấn ngay lúc này. Bạn thử lại hoặc xem danh mục hoa nhé.";
     private const string KioskDistanceSql = """
         SELECT k.id, CASE WHEN @latitude IS NOT NULL AND k.latitude IS NOT NULL AND k.longitude IS NOT NULL
             THEN 6371.0 * acos(least(1.0, greatest(-1.0,
@@ -26,9 +25,9 @@ public sealed class FlowerChat(HttpClient client, IConfiguration config, NpgsqlD
         FROM kiosk_ops.kiosks k WHERE @mode='PREORDER'
         """;
     private static readonly Regex BudgetText = new(
-        @"(?:dưới|tối đa|không quá|ngân sách)\s*:?\s*(?<amount>\d{1,9}(?:[.,]\d{3}){0,2})\s*(?<unit>nghìn|ngàn|k|triệu|tr|đồng|đ|vnd)?(?![\d.,])",
+        @"(?:dưới|tối đa|không quá|ngân sách)\s*:?\s*(?<amount>\d{1,9}(?:[.,]\d{3}){0,2})\s*(?<unit>nghìn|ngàn|k|triệu|tr|đồng|đ|vnd)?(?!\d|[.,]\d)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50));
-    private sealed record Candidate(Guid Id, Guid ProductId, Guid KioskId, string Name, string Description,
+    internal sealed record Candidate(Guid Id, Guid ProductId, Guid KioskId, string Name, string Description,
         long Price, string[] Tags, string Mode, string? Photo, decimal? ProductRating, long ProductReviews,
         decimal? ShopRating, long ShopReviews, string? ShopName, string? KioskName, double? DistanceKm);
     private sealed record ModelSuggestion(Guid Id, string? Reason);
@@ -61,6 +60,12 @@ public sealed class FlowerChat(HttpClient client, IConfiguration config, NpgsqlD
             return Results.Ok(new FlowerChatResponse("FLOWERS", "Bạn chọn kiosk để FloraBot xem hoa đang có tại tủ nhé.", []));
         var candidates = seller ? [] : await CandidatesAsync(input, question, ct);
         var kiosks = seller ? [] : await RelatedKiosksAsync(input, question, ct);
+        async Task<IResult> FallbackAsync()
+        {
+            logger.LogWarning("Flower advisor switched to local guidance for {Audience}", seller ? "seller" : "customer");
+            var current = seller ? [] : await CandidatesAsync(input, question, ct);
+            return Results.Ok(LocalAnswer(question, seller, current, input));
+        }
         var answer = await AskAsync(question, seller, candidates, kiosks, ct);
         if (answer?.Intent == "OFF_TOPIC")
             return Results.Ok(new FlowerChatResponse("OFF_TOPIC", Redirect, []));
@@ -68,11 +73,11 @@ public sealed class FlowerChat(HttpClient client, IConfiguration config, NpgsqlD
             || answer.Suggestions is not { Length: <= 3 } matches
             || matches.Any(m => m is null || !AdvisorClient.SafeText(m.Reason, 300))
             || matches.Select(m => m.Id).Distinct().Count() != matches.Length)
-            return Results.Ok(new FlowerChatResponse("UNAVAILABLE", Unavailable, []));
+            return await FallbackAsync();
 
         var byId = candidates.ToDictionary(c => c.Id);
         if (matches.Any(m => !byId.ContainsKey(m.Id)))
-            return Results.Ok(new FlowerChatResponse("UNAVAILABLE", Unavailable, []));
+            return await FallbackAsync();
         if (matches.Length > 0)
             byId = (await CandidatesAsync(input, question, ct)).ToDictionary(c => c.Id);
         var suggestions = matches.Where(m => byId.ContainsKey(m.Id)).Select(m =>
@@ -82,9 +87,67 @@ public sealed class FlowerChat(HttpClient client, IConfiguration config, NpgsqlD
                 c.Photo, c.ProductRating, c.ProductReviews, c.ShopRating, c.ShopReviews,
                 c.ShopName, c.KioskName, c.DistanceKm);
         }).ToArray();
+        if (matches.Length > 0 && suggestions.Length == 0) return await FallbackAsync();
         if (input.Mode == "PREORDER" && input.Latitude.HasValue)
             suggestions = suggestions.OrderBy(s => s.DistanceKm ?? double.PositiveInfinity).ToArray();
         return Results.Ok(new FlowerChatResponse("FLOWERS", answer.Message!, suggestions));
+    }
+
+    internal static FlowerChatResponse LocalAnswer(string question, bool seller, Candidate[] offers, FlowerChatInput input)
+    {
+        var text = question.ToLowerInvariant();
+        bool Has(params string[] words) => words.Any(w => text.Contains(w, StringComparison.Ordinal));
+        FlowerChatResponse Guide(string message) => new("FLOWERS", message, []);
+        if (seller)
+        {
+            if (Has("mô tả", "tag", "từ khóa"))
+                return Guide("Viết tên hoa, màu, kích thước và dịp tặng. Ví dụ “Bó 5 hồng lụa kem, cao 30 cm, tặng sinh nhật”. Chọn thẻ đúng với mẫu thực tế như hoa hồng, màu kem, sinh nhật.");
+            if (Has("bán tại tủ", "walk-in", "bán sẵn", "nhập tủ"))
+                return Guide("Ưu tiên bó nhỏ vừa ô tủ, dễ mang đi cho khách mua ngay. Với bó lớn hoặc cần phối màu, hãy nhận đặt trước và kiểm tra ô trống trước khi hẹn khách.");
+            if (Has("doanh thu", "bao nhiêu", "dự báo", "bán chạy"))
+                return Guide("Mở phần dự báo bán hàng, chọn tháng và xem số bó từng mẫu đã bán cùng kỳ. Trừ số bó còn bán được trước khi quyết định làm thêm.");
+            if (Has("tết", "tet nguyen dan")) return Guide("Dịp Tết, thử cành mai vàng hoặc đào hồng theo thị hiếu khu vực. Trưng mẫu nhỏ vừa ô tủ và nhận đặt trước bình lớn. Xem số bán các tuần trước Tết năm ngoái trước khi nhập thêm.");
+            if (!Has("hoa", "mẫu", "dịp", "bán", "tặng", "valentine", "noel")) return Guide(Redirect);
+            var today = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(7));
+            var month = Regex.Match(text, @"tháng\s+(1[0-2]|[1-9])\b");
+            var selectedMonth = month.Success ? int.Parse(month.Groups[1].Value)
+                : Has("valentine", "14/2") ? 2 : Has("8/3") ? 3 : Has("20/10") ? 10
+                : Has("20/11") ? 11 : Has("noel", "giáng sinh") ? 12 : 0;
+            var target = selectedMonth == 0 ? today : new DateOnly(today.Year, selectedMonth, 1);
+            if (target.Month < today.Month) target = target.AddYears(1);
+            var holidays = SeasonalCalendar.GetHolidaysInMonth(target.Year, target.Month);
+            var idea = SeasonalSellingAdvice.Build(target, holidays, [])
+                .FirstOrDefault(i => selectedMonth != 0 || i.Date is null || i.Date >= today);
+            if (idea is null)
+            {
+                target = target.AddMonths(1);
+                idea = SeasonalSellingAdvice.Build(target, SeasonalCalendar.GetHolidaysInMonth(target.Year, target.Month), []).First();
+            }
+            return Guide($"Gợi ý theo lịch tháng {target.Month} · {idea.Occasion}. {idea.Offer} {idea.NextStep}");
+        }
+
+        if (Has("cách đặt", "đặt thế nào", "mua thế nào"))
+            return Guide("Chọn mẫu hoa, chọn tủ nhận và giờ nhận còn trống. Kiểm tra giá, địa chỉ tủ và thời gian nhận trước khi thanh toán.");
+        if (!Has("hoa", "bó ", "tặng", "sinh nhật", "kỷ niệm", "tốt nghiệp", "khai trương", "hồng", "tulip", "chúc mừng") && input.Budget is null)
+            return Guide(Redirect);
+        var channel = input.Mode == "WALK_IN" ? "mua ngay tại tủ đã chọn" : "đặt trước";
+        if (offers.Length == 0)
+            return Guide($"Chưa tìm thấy mẫu để {channel}. " + (input.Budget.HasValue
+                ? "Bạn có thể tăng ngân sách hoặc đổi cách nhận hoa." : "Bạn thử đổi tủ hoặc cách nhận hoa nhé."));
+        string[] keywords = ["hoa hồng", "hướng dương", "cẩm chướng", "tulip", "cẩm tú cầu", "hoa ly", "baby", "sinh nhật", "tốt nghiệp", "khai trương", "kỷ niệm", "màu đỏ", "màu trắng"];
+        var terms = keywords.Where(term => text.Contains(term)).ToArray();
+        var picks = offers.Select(c => (c, hits: terms.Where(term =>
+                $"{c.Name} {c.Description} {string.Join(' ', c.Tags)}".Contains(term, StringComparison.OrdinalIgnoreCase)).ToArray()))
+            .OrderByDescending(x => x.hits.Length).DistinctBy(x => x.c.ProductId).Take(3)
+            .Select(x =>
+            {
+                var c = x.c;
+                var reason = x.hits.Length > 0 ? $"Mô tả hoặc tên mẫu có “{x.hits[0]}”."
+                    : input.Budget.HasValue ? "Trong mức giá bạn chọn." : $"Có thể {channel}.";
+                return new FlowerChatSuggestion(c.Id, c.ProductId, c.KioskId, c.Name, c.Price, c.Mode, reason,
+                    c.Photo, c.ProductRating, c.ProductReviews, c.ShopRating, c.ShopReviews, c.ShopName, c.KioskName, c.DistanceKm);
+            }).ToArray();
+        return new("FLOWERS", $"Danh mục hiện có {picks.Length} gợi ý để {channel}. Bạn xem giá và điểm nhận trên từng mẫu nhé.", picks);
     }
 
     private static bool IsPopularShopQuestion(string question) =>
@@ -162,7 +225,7 @@ public sealed class FlowerChat(HttpClient client, IConfiguration config, NpgsqlD
             $"Kiosk nhận hoa đặt trước gần bạn nhất là {reader.GetString(0)} của {reader.GetString(1)}, cách khoảng {distance} km theo đường chim bay. Địa chỉ: {reader.GetString(2)}.", []);
     }
 
-    private static FlowerChatInput ApplyQuestionConstraints(FlowerChatInput input, string question)
+    internal static FlowerChatInput ApplyQuestionConstraints(FlowerChatInput input, string question)
     {
         var text = question.ToLowerInvariant();
         var walkIn = text.Contains("lấy ngay") || text.Contains("lấy tại tủ") || text.Contains("mua tại tủ")
@@ -171,6 +234,9 @@ public sealed class FlowerChat(HttpClient client, IConfiguration config, NpgsqlD
         var mode = input.Mode ?? (walkIn && !preorder ? "WALK_IN" : "PREORDER");
         var budget = input.Budget;
         var amount = BudgetText.Match(text);
+        if (!amount.Success)
+            amount = Regex.Match(text, @"(?<![\d.,])(?<amount>\d{1,6}(?:[.,]\d{3}){0,2})\s*(?<unit>nghìn|ngàn|k|triệu|tr|đồng|đ|vnd)\b",
+                RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50));
         if (!budget.HasValue && amount.Success &&
             long.TryParse(amount.Groups["amount"].Value.Replace(".", "").Replace(",", ""), out var number))
         {
@@ -306,7 +372,7 @@ public sealed class FlowerChat(HttpClient client, IConfiguration config, NpgsqlD
             || uri.Scheme is not ("http" or "https") || uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0)
             return null;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        timeout.CancelAfter(TimeSpan.FromSeconds(12));
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(uri, "/flower-chat"));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         request.Content = JsonContent.Create(new
@@ -326,7 +392,7 @@ public sealed class FlowerChat(HttpClient client, IConfiguration config, NpgsqlD
             candidates = candidates.Select(c => new
             {
                 c.Id,
-                c.Name,
+                Name = LimitText(c.Name, 160),
                 Description = c.Description[..Math.Min(600, c.Description.Length)],
                 c.Price,
                 Tags = c.Tags.Where(t => t.Length <= 64).Take(20),
@@ -343,7 +409,11 @@ public sealed class FlowerChat(HttpClient client, IConfiguration config, NpgsqlD
         try
         {
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-            if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength is > 16384) return null;
+            if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength is > 16384)
+            {
+                logger.LogWarning("Flower advisor upstream response rejected, HTTP {Status}", (int)response.StatusCode);
+                return null;
+            }
             await response.Content.LoadIntoBufferAsync(16384, timeout.Token);
             return await response.Content.ReadFromJsonAsync<ModelAnswer>(cancellationToken: timeout.Token);
         }

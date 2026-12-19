@@ -369,7 +369,7 @@ public static class SeasonalSalesEndpoints
                     invoices, units, sameSeason,
                     ForecastInvoiceCount: null,
                     ForecastUnits: null,
-                    ModelStatus: "INSUFFICIENT_HISTORY",
+                    ModelStatus: "SERVICE_UNAVAILABLE",
                     AnnualSeasonalityValidated: false,
                     Validation: null,
                     Explanation: "Dịch vụ dự báo tạm thời không khả dụng; hệ thống hiển thị số liệu thực tế đo lường được.",
