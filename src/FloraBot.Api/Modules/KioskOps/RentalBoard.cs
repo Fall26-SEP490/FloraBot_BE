@@ -20,6 +20,31 @@ public sealed record RentalActionResponse(Guid Id)
 
 public static partial class KioskApplications
 {
+    internal static JsonObject ApprovalFromRequest(JsonObject input, Guid requestId, string address,
+        double latitude, double longitude, string? region)
+    {
+        if (string.IsNullOrWhiteSpace(region))
+        {
+            var city = address.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .LastOrDefault(part => !part.Equals("Việt Nam", StringComparison.OrdinalIgnoreCase)
+                    && !part.Equals("Vietnam", StringComparison.OrdinalIgnoreCase)) ?? "VN";
+            region = city.ToLowerInvariant() switch
+            {
+                var value when value.Contains("hồ chí minh") || value.Contains("ho chi minh") => "HCM",
+                var value when value.Contains("hà nội") || value.Contains("ha noi") => "HN",
+                var value when value.Contains("đà nẵng") || value.Contains("da nang") => "DN",
+                _ => city.Length <= 50 ? city : "VN"
+            };
+        }
+        // Only the inventory selection and fee check come from the reviewer.
+        return new JsonObject
+        {
+            ["action"] = "approve", ["id"] = requestId.ToString(),
+            ["unit"] = input["unit"]?.DeepClone(), ["fee"] = input["fee"]?.DeepClone(),
+            ["address"] = address, ["lat"] = latitude, ["lng"] = longitude, ["region"] = region
+        };
+    }
+
     private static void RentalBoard(WebApplication app)
     {
         app.MapGet("/api/kiosk-leases", async (HttpContext http, NpgsqlDataSource data, CancellationToken ct) =>
@@ -69,6 +94,8 @@ public static partial class KioskApplications
             string Field(string key) => input[key]?.ToString().Trim() ?? "";
             if (input.ToJsonString().Length > 6000) return Results.BadRequest();
             input.Remove("encrypted");
+            if (Field("action") == "request" && (Field("lat").Length == 0 || Field("lng").Length == 0))
+                return Results.Problem(statusCode: 400, detail: "Chọn địa chỉ từ gợi ý hoặc ghim vị trí lắp đặt trên bản đồ.");
             if (Field("action") == "request" && http.User.IsInRole("CUSTOMER"))
             {
                 if (Field("shop").Length is < 2 or > 120 || Field("holder").Length is < 1 or > 120
@@ -97,6 +124,37 @@ public static partial class KioskApplications
                             await provisioning.EnqueueAsync(connection, transaction, kioskId, Actor(http), ct);
                     await transaction.CommitAsync(ct);
                     return Results.Ok(new RentalActionResponse(kiosks[^1]) { Ids = kiosks });
+                }
+                if (Field("action") == "approve")
+                {
+                    if (!http.User.IsInRole("OPERATIONS_MANAGER")) return Results.Forbid();
+                    if (!Guid.TryParse(Field("id"), out var requestId)) return Results.BadRequest();
+                    var actor = Actor(http);
+                    await using var connection = await data.OpenConnectionAsync(ct);
+                    await using var transaction = await connection.BeginTransactionAsync(ct);
+                    await using var read = new NpgsqlCommand("""
+                        SELECT address, proposed_lat, proposed_lng, proposed_region
+                        FROM kiosk_ops.rental_requests
+                        WHERE id=@request AND state='WAITING'
+                        FOR UPDATE
+                        """, connection, transaction);
+                    read.Parameters.AddWithValue("request", requestId);
+                    JsonObject approval;
+                    await using (var row = await read.ExecuteReaderAsync(ct))
+                    {
+                        if (!await row.ReadAsync(ct))
+                            return Results.Problem(statusCode: 409, detail: "Hồ sơ không còn chờ duyệt. Vui lòng tải lại.");
+                        if (row.IsDBNull(0) || string.IsNullOrWhiteSpace(row.GetString(0)) || row.IsDBNull(1) || row.IsDBNull(2))
+                            return Results.Problem(statusCode: 409, detail: "Hồ sơ thiếu vị trí lắp đặt. Hãy yêu cầu người đăng ký gửi lại.");
+                        approval = ApprovalFromRequest(input, requestId, row.GetString(0), row.GetDouble(1),
+                            row.GetDouble(2), row.IsDBNull(3) ? null : row.GetString(3));
+                    }
+                    await using var approve = new NpgsqlCommand("SELECT flow.rental_action(@actor,@body)", connection, transaction);
+                    approve.Parameters.AddWithValue("actor", actor);
+                    approve.Parameters.AddWithValue("body", NpgsqlDbType.Jsonb, approval.ToJsonString());
+                    var approved = (Guid)(await approve.ExecuteScalarAsync(ct))!;
+                    await transaction.CommitAsync(ct);
+                    return Results.Ok(new RentalActionResponse(approved));
                 }
                 await using var cmd = data.CreateCommand("SELECT flow.rental_action(@actor,@body)");
                 cmd.Parameters.AddWithValue("actor", Actor(http));
