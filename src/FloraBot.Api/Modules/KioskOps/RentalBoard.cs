@@ -4,7 +4,6 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using FloraBot.Api.Modules.Identity;
 using FloraBot.Api.Modules.Notify;
-using Microsoft.AspNetCore.DataProtection;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -95,7 +94,7 @@ public static partial class KioskApplications
           .WithDescription("Each unit includes managedByMe, true only when the current Operations Manager is assigned to that kiosk. Inventory visibility remains unchanged; use managedByMe to show ESP32 configuration actions.");
 
         group.MapPost("", async (JsonObject input, HttpContext http, NpgsqlDataSource data,
-            IDataProtectionProvider protection, Esp32ProvisioningStore provisioning, CancellationToken ct) =>
+            Esp32ProvisioningStore provisioning, CancellationToken ct) =>
         {
             string Field(string key) => input[key]?.ToString().Trim() ?? "";
             if (input.ToJsonString().Length > 6000) return Results.BadRequest();
@@ -104,12 +103,11 @@ public static partial class KioskApplications
                 return Results.Problem(statusCode: 400, detail: "Chọn địa chỉ từ gợi ý hoặc ghim vị trí lắp đặt trên bản đồ.");
             if (Field("action") == "request" && http.User.IsInRole("CUSTOMER"))
             {
-                if (Field("shop").Length is < 2 or > 120 || Field("holder").Length is < 1 or > 120
-                    || Field("bank").Length is < 1 or > 120 || !EmailSettings.IsAddress(Field("email"))
-                    || !SellerBankInput.ValidAccount(Field("account")))
-                    return Results.Problem(statusCode: 400, detail: "Kiểm tra thông tin shop, email và tài khoản ngân hàng.");
-                input["encrypted"] = protection.CreateProtector("bank-account-v1").Protect(Field("account"));
+                if (Field("shop").Length is < 2 or > 120 || !EmailSettings.IsAddress(Field("email")))
+                    return Results.Problem(statusCode: 400, detail: "Kiểm tra tên shop và email liên hệ.");
             }
+            input.Remove("bank");
+            input.Remove("holder");
             input.Remove("account");
             try
             {

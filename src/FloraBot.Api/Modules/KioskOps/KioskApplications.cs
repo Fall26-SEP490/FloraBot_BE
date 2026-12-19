@@ -22,9 +22,9 @@ public sealed record CreateKioskApplicationRequest(
     string ShopName,
     string Phone,
     string ContactEmail,
-    string BankName,
-    string BankHolder,
-    string BankAccountNumber
+    string? BankName = null,
+    string? BankHolder = null,
+    string? BankAccountNumber = null
 );
 
 public sealed record CreateAdditionalKioskApplicationRequest(Guid KioskId);
@@ -220,9 +220,17 @@ public static partial class KioskApplications
     private sealed record PersonalRefundDestination(string BankName, string Holder, string Account,
         string Phone, string PersonalCipher);
 
+    // Legacy first rentals retain their original bank snapshot.
+    private static bool UsesPersonalRefund(KioskApplication row) =>
+        row.SellerId.HasValue || row.BankAccountNoEnc is null;
+
+    private static bool MatchesApplicant(User owner, Guid? sellerId) =>
+        owner.Status == "ACTIVE" && owner.SellerId == sellerId
+        && owner.Role == (sellerId.HasValue ? "SELLER" : "CUSTOMER");
+
     private static string? RefundIssue(User? owner, Guid? seller, PersonalRefundDestination? personal)
     {
-        if (owner is null || owner.SellerId != seller || owner.Role != "SELLER" || owner.Status != "ACTIVE")
+        if (owner is null || !MatchesApplicant(owner, seller))
             return "Kiểm tra tài khoản đã đăng ký thuê và shop sở hữu.";
         if (string.IsNullOrWhiteSpace(owner.Profile?.BankName)) return "Chủ shop cần thêm ngân hàng trong hồ sơ cá nhân.";
         if (string.IsNullOrWhiteSpace(owner.Profile.AccountHolder)) return "Thiếu tên chủ tài khoản cá nhân.";
@@ -234,8 +242,7 @@ public static partial class KioskApplications
     private static PersonalRefundDestination? ReadPersonalRefundDestination(User? owner, Guid? sellerId,
         IDataProtectionProvider protection)
     {
-        if (owner is null || sellerId is null || owner.Role != "SELLER" || owner.Status != "ACTIVE"
-            || owner.SellerId != sellerId || owner.Profile is not { } profile
+        if (owner is null || !MatchesApplicant(owner, sellerId) || owner.Profile is not { } profile
             || string.IsNullOrWhiteSpace(profile.BankName) || profile.BankName.Length > 120
             || profile.BankName.Any(char.IsControl)
             || string.IsNullOrWhiteSpace(profile.AccountHolder) || profile.AccountHolder.Length > 120
@@ -282,28 +289,15 @@ public static partial class KioskApplications
                 errors["phone"] = ["Số điện thoại Việt Nam hợp lệ."];
             if (string.IsNullOrWhiteSpace(input.ContactEmail) || !EmailSettings.IsAddress(input.ContactEmail.Trim()))
                 errors["contactEmail"] = ["Email liên hệ không hợp lệ."];
-            if (string.IsNullOrWhiteSpace(input.BankName) || input.BankName.Trim().Length is < 1 or > 120)
-                errors["bankName"] = ["Tên ngân hàng từ 1 đến 120 ký tự."];
-            if (string.IsNullOrWhiteSpace(input.BankHolder) || input.BankHolder.Trim().Length is < 1 or > 120)
-                errors["bankHolder"] = ["Tên chủ tài khoản từ 1 đến 120 ký tự."];
-            if (string.IsNullOrWhiteSpace(input.BankAccountNumber) || !SellerBankInput.ValidAccount(input.BankAccountNumber.Trim()))
-                errors["bankAccountNumber"] = ["Số tài khoản từ 4 đến 34 chữ số hoặc chữ cái không dấu."];
-
             if (errors.Count > 0)
                 return Results.ValidationProblem(errors);
 
-            var encryptedAccount = protection.CreateProtector("bank-account-v1").Protect(input.BankAccountNumber.Trim());
-
-            await using var command = data.CreateCommand("SELECT flow.request_kiosk_inventory_application(@customer, @kiosk, @shop, @phone, @email, @bank, @holder, @enc)");
+            await using var command = data.CreateCommand("SELECT flow.request_kiosk_inventory_application(@customer, @kiosk, @shop, @phone, @email, NULL, NULL, NULL)");
             command.Parameters.AddWithValue("customer", actor);
             command.Parameters.AddWithValue("kiosk", input.KioskId);
             command.Parameters.AddWithValue("shop", input.ShopName.Trim());
             command.Parameters.AddWithValue("phone", input.Phone.Trim());
             command.Parameters.AddWithValue("email", input.ContactEmail.Trim().ToLowerInvariant());
-            command.Parameters.AddWithValue("bank", input.BankName.Trim());
-            command.Parameters.AddWithValue("holder", input.BankHolder.Trim().ToUpperInvariant());
-            command.Parameters.AddWithValue("enc", encryptedAccount);
-
             Guid createdId;
             try
             {
@@ -1592,7 +1586,7 @@ public static partial class KioskApplications
                 .OrderBy(x => x.CreatedAt)
                 .ToListAsync(ct);
 
-            var sellerOwnerIds = apps.Where(x => x.SellerId.HasValue && !x.RefundApprovedBy.HasValue)
+            var sellerOwnerIds = apps.Where(x => UsesPersonalRefund(x) && !x.RefundApprovedBy.HasValue)
                 .Select(x => x.CustomerId).Distinct().ToArray();
             var sellerOwners = await db.Users.AsNoTracking().Include(x => x.Profile)
                 .Where(x => sellerOwnerIds.Contains(x.Id))
@@ -1601,14 +1595,14 @@ public static partial class KioskApplications
             var items = apps.Select(x =>
             {
                 sellerOwners.TryGetValue(x.CustomerId, out var owner);
-                var personal = x.SellerId.HasValue && !x.RefundApprovedBy.HasValue
+                var personal = UsesPersonalRefund(x) && !x.RefundApprovedBy.HasValue
                     ? ReadPersonalRefundDestination(owner, x.SellerId, protection)
                     : null;
-                var bankName = personal?.BankName ?? (x.SellerId.HasValue ? x.RefundBankName : x.BankName);
-                var bankHolder = personal?.Holder ?? (x.SellerId.HasValue ? x.RefundBankHolder : x.BankHolder);
+                var bankName = personal?.BankName ?? (UsesPersonalRefund(x) ? x.RefundBankName : x.BankName);
+                var bankHolder = personal?.Holder ?? (UsesPersonalRefund(x) ? x.RefundBankHolder : x.BankHolder);
                 var suffix = personal?.Account[^4..] ?? MaskAccount(
-                    x.SellerId.HasValue ? x.RefundBankAccountNoEnc : x.BankAccountNoEnc, protection);
-                var ready = x.SellerId.HasValue
+                    UsesPersonalRefund(x) ? x.RefundBankAccountNoEnc : x.BankAccountNoEnc, protection);
+                var ready = UsesPersonalRefund(x)
                     ? x.RefundApprovedBy.HasValue
                         ? x.RefundBankName is not null && x.RefundBankHolder is not null
                           && CanReadProtectedAccount(x.RefundBankAccountNoEnc, protection)
@@ -1628,7 +1622,7 @@ public static partial class KioskApplications
                 x.Status,
                 x.RefundApprovedBy,
                 x.CreatedAt,
-                ready ? null : x.SellerId.HasValue && !x.RefundApprovedBy.HasValue
+                ready ? null : UsesPersonalRefund(x) && !x.RefundApprovedBy.HasValue
                     ? RefundIssue(owner, x.SellerId, personal) : "Hãy kiểm tra thông tin nhận tiền đã lưu trong hồ sơ hoàn."
                 );
             }).ToList();
@@ -1660,10 +1654,10 @@ public static partial class KioskApplications
             if (!appRow.RefundApprovedBy.HasValue)
                 return Results.Problem(statusCode: 409, detail: "Khoản hoàn cần được quản lý vận hành duyệt trước khi chi.");
 
-            var refundBankName = appRow.SellerId.HasValue ? appRow.RefundBankName : appRow.BankName;
-            var refundBankHolder = appRow.SellerId.HasValue ? appRow.RefundBankHolder : appRow.BankHolder;
-            var refundAccountEnc = appRow.SellerId.HasValue ? appRow.RefundBankAccountNoEnc : appRow.BankAccountNoEnc;
-            var refundContactPhone = appRow.SellerId.HasValue ? appRow.RefundContactPhone : appRow.Phone;
+            var refundBankName = UsesPersonalRefund(appRow) ? appRow.RefundBankName : appRow.BankName;
+            var refundBankHolder = UsesPersonalRefund(appRow) ? appRow.RefundBankHolder : appRow.BankHolder;
+            var refundAccountEnc = UsesPersonalRefund(appRow) ? appRow.RefundBankAccountNoEnc : appRow.BankAccountNoEnc;
+            var refundContactPhone = UsesPersonalRefund(appRow) ? appRow.RefundContactPhone : appRow.Phone;
             if (string.IsNullOrWhiteSpace(refundBankName) || string.IsNullOrWhiteSpace(refundBankHolder)
                 || string.IsNullOrWhiteSpace(refundAccountEnc) || string.IsNullOrWhiteSpace(refundContactPhone))
                 return Results.Problem(statusCode: 409, detail: "Đích hoàn tiền đã duyệt chưa đầy đủ.");
@@ -1733,7 +1727,7 @@ public static partial class KioskApplications
             var appRow = await db.KioskApplications.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
             if (appRow is null) return Results.NotFound();
             PersonalRefundDestination? personal = null;
-            if (appRow.SellerId.HasValue)
+            if (UsesPersonalRefund(appRow))
             {
                 var owner = await db.Users.AsNoTracking().Include(x => x.Profile)
                     .SingleOrDefaultAsync(x => x.Id == appRow.CustomerId, ct);
@@ -1867,9 +1861,9 @@ public static partial class KioskApplications
             row.InstallationAddress,
             row.Latitude,
             row.Longitude,
-            row.SellerId.HasValue ? (row.RefundApprovedBy.HasValue ? row.RefundBankName : null) : row.BankName,
-            row.SellerId.HasValue ? (row.RefundApprovedBy.HasValue ? row.RefundBankHolder : null) : row.BankHolder,
-            row.SellerId.HasValue
+            UsesPersonalRefund(row) ? (row.RefundApprovedBy.HasValue ? row.RefundBankName : null) : row.BankName,
+            UsesPersonalRefund(row) ? (row.RefundApprovedBy.HasValue ? row.RefundBankHolder : null) : row.BankHolder,
+            UsesPersonalRefund(row)
                 ? (row.RefundApprovedBy.HasValue ? MaskAccount(row.RefundBankAccountNoEnc, protection) : null)
                 : MaskAccount(row.BankAccountNoEnc, protection),
             row.Status,
