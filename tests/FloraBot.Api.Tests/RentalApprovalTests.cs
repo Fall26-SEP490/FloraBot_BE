@@ -43,4 +43,23 @@ public class RentalApprovalTests
         Assert.Equal(id.ToString(), result["id"]!.GetValue<string>());
         Assert.Equal(8, result.Count);
     }
+    [Fact]
+    public void ContractRequiresExplicitConsentAndCurrentOffer()
+    {
+        var input = JsonNode.Parse("""{"typeName":"Standard","slots":5,"fee":80000}""")!.AsObject();
+        input["contractVersion"] = RentalContract.Version;
+        bool Valid() => RentalContract.Matches(input, "Standard", 5, 80000);
+        Assert.False(Valid());
+        input["contractAccepted"] = "true";
+        Assert.False(Valid());
+        input["contractAccepted"] = false;
+        Assert.False(Valid());
+        input["contractAccepted"] = true;
+        Assert.True(Valid());
+        Assert.False(RentalContract.Matches(input, "Standard", 5, 90000));
+        Assert.False(RentalContract.Matches(input, "Standard", 6, 80000));
+        Assert.False(RentalContract.Matches(input, "Other", 5, 80000));
+        input["contractVersion"] = "old";
+        Assert.False(Valid());
+    }
 }

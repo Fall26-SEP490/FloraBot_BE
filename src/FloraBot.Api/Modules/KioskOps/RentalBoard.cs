@@ -86,12 +86,19 @@ public static partial class KioskApplications
         group.MapGet("", async (HttpContext http, NpgsqlDataSource data, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
-            await using var cmd = data.CreateCommand("SELECT flow.rental_board(@actor)::text");
+            await using var cmd = data.CreateCommand("""
+                SELECT (flow.rental_board(@actor) || jsonb_build_object('acceptances', COALESCE((
+                    SELECT jsonb_agg((r.contract_acceptance - 'acceptedBy') ||
+                        jsonb_build_object('requestId',r.id) ORDER BY r.submitted DESC)
+                    FROM kiosk_ops.rental_requests r
+                    WHERE r.owner_id=@actor AND r.contract_acceptance IS NOT NULL
+                ), '[]'::jsonb)))::text
+                """);
             cmd.Parameters.AddWithValue("actor", Actor(http));
             try { return Results.Text((string)(await cmd.ExecuteScalarAsync(ct))!, "application/json"); }
             catch (PostgresException ex) when (ex.SqlState is "42501" or "P0002") { return Results.Forbid(); }
         }).Produces<JsonObject>()
-          .WithDescription("Each unit includes managedByMe, true only when the current Operations Manager is assigned to that kiosk. Inventory visibility remains unchanged; use managedByMe to show ESP32 configuration actions.");
+          .WithDescription("acceptances contains only records owned by the current applicant, with version and original rental details. Each unit includes managedByMe, true only when the current Operations Manager is assigned to that kiosk. Inventory visibility remains unchanged; use managedByMe to show ESP32 configuration actions.");
 
         group.MapPost("", async (JsonObject input, HttpContext http, NpgsqlDataSource data,
             Esp32ProvisioningStore provisioning, CancellationToken ct) =>
@@ -114,12 +121,7 @@ public static partial class KioskApplications
                 if (Field("action") == "request")
                 {
                     if (!Guid.TryParse(Field("id"), out var rentalTypeId)) return Results.BadRequest();
-                    await using var capacity = data.CreateCommand(
-                        "SELECT slots FROM kiosk_ops.rental_types WHERE id=@type AND enabled");
-                    capacity.Parameters.AddWithValue("type", rentalTypeId);
-                    if (await capacity.ExecuteScalarAsync(ct) is not int slots)
-                        return Results.Problem(statusCode: 409, detail: "Loại tủ không còn nhận đăng ký. Vui lòng chọn loại khác.");
-                    SetInitialRentalLayout(input, slots);
+                    return await RentalContract.SubmitAsync(input, Actor(http), rentalTypeId, data, ct);
                 }
                 if (Field("action") == "add")
                 {
@@ -147,10 +149,14 @@ public static partial class KioskApplications
                     await using var connection = await data.OpenConnectionAsync(ct);
                     await using var transaction = await connection.BeginTransactionAsync(ct);
                     await using var read = new NpgsqlCommand("""
-                        SELECT address, proposed_lat, proposed_lng, proposed_region
-                        FROM kiosk_ops.rental_requests
-                        WHERE id=@request AND state='WAITING'
-                        FOR UPDATE
+                        SELECT r.address, r.proposed_lat, r.proposed_lng, r.proposed_region,
+                               r.contract_acceptance IS NULL OR (
+                                 (r.contract_acceptance->>'fee')::bigint = t.fee AND
+                                 (r.contract_acceptance->>'slots')::int = t.slots AND
+                                 r.contract_acceptance->>'typeName' = t.name)
+                        FROM kiosk_ops.rental_requests r JOIN kiosk_ops.rental_types t ON t.id=r.type_id
+                        WHERE r.id=@request AND r.state='WAITING'
+                        FOR UPDATE OF r FOR SHARE OF t
                         """, connection, transaction);
                     read.Parameters.AddWithValue("request", requestId);
                     JsonObject approval;
@@ -160,6 +166,8 @@ public static partial class KioskApplications
                             return Results.Problem(statusCode: 409, detail: "Hồ sơ không còn chờ duyệt. Vui lòng tải lại.");
                         if (row.IsDBNull(0) || string.IsNullOrWhiteSpace(row.GetString(0)) || row.IsDBNull(1) || row.IsDBNull(2))
                             return Results.Problem(statusCode: 409, detail: "Hồ sơ thiếu vị trí lắp đặt. Hãy yêu cầu người đăng ký gửi lại.");
+                        if (row.IsDBNull(4) || !row.GetBoolean(4))
+                            return Results.Problem(statusCode: 409, detail: "Loại tủ hoặc phí thuê đã đổi. Shop cần xác nhận lại trong hồ sơ mới.");
                         approval = ApprovalFromRequest(input, requestId, row.GetString(0), row.GetDouble(1),
                             row.GetDouble(2), row.IsDBNull(3) ? null : row.GetString(3));
                     }
@@ -182,8 +190,8 @@ public static partial class KioskApplications
             { return Results.Problem(statusCode: 409, detail: ex.MessageText); }
             catch (PostgresException ex) when (ex.SqlState.StartsWith("22") || ex.SqlState.StartsWith("23"))
             { return Results.Problem(statusCode: 400, detail: "Kiểm tra số ô, giá, vị trí và thông tin liên hệ."); }
-        }).Produces<RentalActionResponse>(200).ProducesProblem(409)
-          .WithDescription("When action=add, the response contains id (the final kiosk, for compatibility) and ids (every created kiosk). Each is assigned to the creating Operations Manager and queued for MQTT provisioning when enabled, in the same transaction. The assigned Manager can use the existing ESP32 configuration endpoints; downloading still requires reauthentication and completed MQTT provisioning.");
+        }).Produces<RentalActionResponse>(200).ProducesProblem(400).ProducesProblem(409)
+          .WithDescription("For action=request send contractAccepted=true, contractVersion=kiosk-lease-v1, and typeName, fee and slots matching the selected type. Missing consent returns 400, stale terms return 409. When action=add, the response contains id (the final kiosk, for compatibility) and ids (every created kiosk). Each is assigned to the creating Operations Manager and queued for MQTT provisioning when enabled, in the same transaction. The assigned Manager can use the existing ESP32 configuration endpoints; downloading still requires reauthentication and completed MQTT provisioning.");
     }
 }
 
