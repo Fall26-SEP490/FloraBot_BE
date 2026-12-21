@@ -160,7 +160,7 @@ public static partial class KioskApplications
     [GeneratedRegex("^(0[35789][0-9]{8}|\\+84[35789][0-9]{8})$")]
     private static partial Regex PhoneRegex();
 
-    [GeneratedRegex(@"^(?<start>([01][0-9]|2[0-3]):[0-5][0-9])\s*-\s*(?<end>([01][0-9]|2[0-3]):[0-5][0-9])$")]
+    [GeneratedRegex(@"^(?<start>([01][0-9]|2[0-3]):[0-5][0-9])(?:\s*-\s*(?<end>([01][0-9]|2[0-3]):[0-5][0-9]))?$")]
     private static partial Regex TimeWindowRegex();
 
     private static Guid Actor(HttpContext http) => Guid.Parse(http.User.FindFirstValue("sub")!);
@@ -701,13 +701,13 @@ public static partial class KioskApplications
             if (currentApplication is null) return Results.NotFound();
             if (currentApplication.AssignedKioskId.HasValue && currentApplication.AssignedKioskId.Value != input.KioskId)
                 return Results.Problem(statusCode: 409, detail: "Hồ sơ này đã giữ một kiosk khác; hãy tải lại hồ sơ trước khi xếp lịch.");
-            if (string.IsNullOrWhiteSpace(input.TimeWindow) || !TimeWindowRegex().IsMatch(input.TimeWindow.Trim()))
-                return Results.Problem(statusCode: 400, detail: "Khung giờ không hợp lệ (yêu cầu định dạng HH:mm - HH:mm).");
+            var timeWindow = input.TimeWindow?.Trim() ?? string.Empty;
+            var match = TimeWindowRegex().Match(timeWindow);
+            if (!match.Success)
+                return Results.Problem(statusCode: 400, detail: "Giờ bắt đầu phải có định dạng HH:mm.");
 
-            var match = TimeWindowRegex().Match(input.TimeWindow.Trim());
-            var start = TimeOnly.Parse(match.Groups["start"].Value);
-            var end = TimeOnly.Parse(match.Groups["end"].Value);
-            if (start >= end)
+            var end = match.Groups["end"];
+            if (end.Success && string.CompareOrdinal(match.Groups["start"].Value, end.Value) >= 0)
                 return Results.Problem(statusCode: 400, detail: "Khung giờ không hợp lệ (giờ kết thúc phải sau giờ bắt đầu).");
 
             await using var command = data.CreateCommand("SELECT flow.kiosk_application_schedule(@id, @actor, @tech, @kiosk, @date, @window)");
@@ -716,7 +716,7 @@ public static partial class KioskApplications
             command.Parameters.AddWithValue("tech", input.TechnicianId);
             command.Parameters.AddWithValue("kiosk", input.KioskId);
             command.Parameters.AddWithValue("date", input.ScheduledDate);
-            command.Parameters.AddWithValue("window", input.TimeWindow.Trim());
+            command.Parameters.AddWithValue("window", timeWindow);
 
             try
             {

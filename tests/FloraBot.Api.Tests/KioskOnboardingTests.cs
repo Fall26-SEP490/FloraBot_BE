@@ -1998,9 +1998,9 @@ public sealed class KioskOnboardingTests : IClassFixture<ApiFactory>
         s1.EnsureSuccessStatusCode();
 
         // 3. Overlap checks with same technician on same date:
-        // App 2 tries 10:00 - 13:00 (overlaps with 09:00 - 12:00) -> 409 Conflict
+        // A start-only appointment at 10:00 overlaps with 09:00 - 12:00.
         var overlap1 = await mgrClient.PostAsJsonAsync($"/api/operations/kiosk-applications/{app2.Id}/schedule", new ScheduleKioskApplicationRequest(
-            techId, date, "10:00 - 13:00", kiosk2.Id
+            techId, date, "10:00", kiosk2.Id
         ));
         Assert.Equal(HttpStatusCode.Conflict, overlap1.StatusCode);
 
@@ -2010,11 +2010,12 @@ public sealed class KioskOnboardingTests : IClassFixture<ApiFactory>
         ));
         Assert.Equal(HttpStatusCode.Conflict, overlap2.StatusCode);
 
-        // 4. Non-overlapping window: 12:00 - 15:00 -> 200 OK
+        // 4. A start-only appointment can start at the end of the previous window.
         var s2 = await mgrClient.PostAsJsonAsync($"/api/operations/kiosk-applications/{app2.Id}/schedule", new ScheduleKioskApplicationRequest(
-            techId, date, "12:00 - 15:00", kiosk2.Id
+            techId, date, "12:00", kiosk2.Id
         ));
         s2.EnsureSuccessStatusCode();
+        Assert.Equal("12:00", (await s2.Content.ReadFromJsonAsync<KioskApplicationResponse>())!.TimeWindow);
 
         // 5. Overlap concurrency race on same technician:
         // App 3 and App 4 concurrently try to schedule the same technician for 15:00 - 18:00
