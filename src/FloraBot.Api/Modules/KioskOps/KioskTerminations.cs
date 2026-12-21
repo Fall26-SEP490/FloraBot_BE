@@ -13,7 +13,7 @@ public sealed record CreateKioskTerminationRequest(string Reason);
 public sealed record WithdrawKioskTerminationRequest(int Version, string Reason);
 
 public sealed record ReviewKioskTerminationRequest(string Action, string Reason);
-public sealed record AssignKioskDismantlingTaskRequest(Guid AssigneeId, string Instructions);
+public sealed record AssignKioskDismantlingTaskRequest(Guid AssigneeId, string? Instructions = null);
 
 public sealed record CompleteKioskTerminationRequest(string? Notes, string? EvidenceReference);
 
@@ -413,14 +413,27 @@ public static class KioskTerminations
         {
             var actor = Actor(http);
             if (actor == Guid.Empty) return Results.Unauthorized();
-            if (input.AssigneeId == Guid.Empty || string.IsNullOrWhiteSpace(input.Instructions) ||
-                input.Instructions.Trim().Length is < 10 or > 2000 ||
-                input.Instructions.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t')))
+            if (input.AssigneeId == Guid.Empty)
                 return Results.ValidationProblem(new Dictionary<string, string[]>
                 {
-                    ["assigneeId"] = input.AssigneeId == Guid.Empty ? ["Cần chọn kỹ thuật viên."] : [],
-                    ["instructions"] = string.IsNullOrWhiteSpace(input.Instructions) || input.Instructions.Trim().Length is < 10 or > 2000
-                        ? ["Hướng dẫn tháo dỡ từ 10 đến 2000 ký tự."] : ["Hướng dẫn không được chứa ký tự điều khiển không hợp lệ."]
+                    ["assigneeId"] = ["Cần chọn kỹ thuật viên."]
+                });
+
+            const string defaultInstructions =
+                "Kiểm tra hiện trạng, tháo dỡ và thu hồi kiosk tại điểm đặt. Gửi báo cáo sau khi hoàn tất.";
+            var instructions = string.IsNullOrWhiteSpace(input.Instructions)
+                ? defaultInstructions
+                : input.Instructions.Trim();
+
+            if (instructions.Length is < 10 or > 2000)
+                return Results.ValidationProblem(new Dictionary<string, string[]>
+                {
+                    ["instructions"] = ["Hướng dẫn tháo dỡ từ 10 đến 2000 ký tự."]
+                });
+            if (instructions.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t')))
+                return Results.ValidationProblem(new Dictionary<string, string[]>
+                {
+                    ["instructions"] = ["Hướng dẫn không được chứa ký tự điều khiển không hợp lệ."]
                 });
 
             var taskId = Guid.CreateVersion7();
@@ -433,7 +446,7 @@ public static class KioskTerminations
             command.Parameters.AddWithValue("manager", actor);
             command.Parameters.AddWithValue("staff", input.AssigneeId);
             command.Parameters.AddWithValue("task", taskId);
-            command.Parameters.AddWithValue("instructions", input.Instructions.Trim());
+            command.Parameters.AddWithValue("instructions", instructions);
             try
             {
                 var assignedTaskId = (Guid)(await command.ExecuteScalarAsync(ct))!;
