@@ -63,6 +63,9 @@ public static class KioskOpsReadEndpoints
                             enabled && sensorRows.GetBoolean(4));
                 }
             }
+            var inventoryTasks = await SlotInventoryAssignments.ReadAsync(
+                (NpgsqlConnection)db.Database.GetDbConnection(), (NpgsqlTransaction)snapshot.GetDbTransaction(),
+                kioskId, sellerId, ct);
             var bouquetIds = slots.Where(x => x.BouquetId.HasValue).Select(x => x.BouquetId!.Value).ToArray();
             var faultSlotIds = slots.Where(x => x.Status == "FAULT").Select(x => x.Id).ToArray();
             var faultReports = await db.Disputes.AsNoTracking()
@@ -119,7 +122,8 @@ public static class KioskOpsReadEndpoints
                     bouquet?.PriceSnapshot, bouquet?.SellableUntil, bouquet?.Status,
                     order?.OrderId, order?.OrderCode, order?.Status,
                     order is null ? null : charges.GetValueOrDefault(order.CheckoutId),
-                    sensor.Enabled, sensor.Ready, sensor.ManualRetry, faultReports.GetValueOrDefault(slot.Id));
+                    sensor.Enabled, sensor.Ready, sensor.ManualRetry, faultReports.GetValueOrDefault(slot.Id),
+                    inventoryTasks.GetValueOrDefault(slot.Id));
             }).ToList();
             await snapshot.CommitAsync(ct);
             return Results.Ok(response);

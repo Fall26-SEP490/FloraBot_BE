@@ -393,10 +393,9 @@ public sealed class SellerSlotMaintenanceIntegrationTests(ApiFactory factory) : 
         using var staff = Client(f with { Actor = staffId }, "SELLER_STAFF");
         using var other = Client(f with { Actor = anotherId }, "SELLER_STAFF");
         using var kiosk = await AuthenticateKioskAsync(f);
-        var taskId = Guid.NewGuid();
-        using var created = await seller.PostAsJsonAsync("/api/me/inventory-tasks", new
+        Task<HttpResponseMessage> Assign(Guid id) => seller.PostAsJsonAsync("/api/me/inventory-tasks", new
         {
-            id = taskId,
+            id,
             assigneeId = staffId,
             kioskId = f.Kiosk,
             slotId = f.Slot,
@@ -404,6 +403,37 @@ public sealed class SellerSlotMaintenanceIntegrationTests(ApiFactory factory) : 
             expectedBouquetId = f.Bouquet,
             instructions = "Thu hồi bó hoa được giao",
         });
+        var slotsPath = $"/api/me/kiosks/{f.Kiosk}/slots";
+        string SellerTask(Guid id) => $"/api/sellers/{f.Seller}/staff-tasks/{id}/transition";
+
+        var cancelledId = Guid.NewGuid();
+        using var first = await Assign(cancelledId);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        using var duplicate = await Assign(Guid.NewGuid());
+        Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+        using var ownerOpen = await seller.PostAsJsonAsync("/api/me/maintenance-open", new
+        {
+            kioskId = f.Kiosk,
+            slotId = f.Slot,
+            sessionId = Guid.NewGuid(),
+            operation = "START",
+            action = "REMOVE",
+            expectedBouquetId = f.Bouquet,
+            reason = "Thu hồi bó hoa tại tủ",
+        });
+        Assert.Equal(HttpStatusCode.Conflict, ownerOpen.StatusCode);
+        var slots = await seller.GetFromJsonAsync<List<SellerSlotResponse>>(slotsPath);
+        Assert.Equal(new SellerSlotInventoryTask(cancelledId, "REMOVE", "ASSIGNED", 1, true),
+            Assert.Single(slots!).InventoryTask);
+        using var cancel = await seller.PostAsJsonAsync(SellerTask(cancelledId),
+            new TransitionStaffTask(1, "CANCELLED", "Shop đổi kế hoạch thu hồi"));
+        Assert.Equal(HttpStatusCode.OK, cancel.StatusCode);
+        using var cancelledStart = await staff.PostAsJsonAsync($"/api/staff/tasks/{cancelledId}/transition",
+            new TransitionStaffTask(2, "IN_PROGRESS", null));
+        Assert.Equal(HttpStatusCode.BadRequest, cancelledStart.StatusCode);
+
+        var taskId = Guid.NewGuid();
+        using var created = await Assign(taskId);
         Assert.Equal(HttpStatusCode.OK, created.StatusCode);
         var taskPath = $"/api/staff/tasks/{taskId}";
         var accessPath = $"{taskPath}/inventory-maintenance/access";
@@ -428,6 +458,12 @@ public sealed class SellerSlotMaintenanceIntegrationTests(ApiFactory factory) : 
         var sessionPath = $"/api/me/kiosks/{f.Kiosk}/slots/{f.Slot}/maintenance-sessions/{taskId}";
         var session = await seller.GetFromJsonAsync<SlotMaintenanceSessionResponse>(sessionPath);
         Assert.NotNull(session?.CurrentCmdId);
+        slots = await seller.GetFromJsonAsync<List<SellerSlotResponse>>(slotsPath);
+        Assert.Equal(new SellerSlotInventoryTask(taskId, "REMOVE", "IN_PROGRESS", 2, false),
+            Assert.Single(slots!).InventoryTask);
+        using var tooLateToCancel = await seller.PostAsJsonAsync(SellerTask(taskId),
+            new TransitionStaffTask(2, "CANCELLED", "Shop đổi kế hoạch thu hồi"));
+        Assert.Equal(HttpStatusCode.Conflict, tooLateToCancel.StatusCode);
         await SimulateClosedDoorAsync(f.Kiosk, session.CurrentCmdId.Value, 0);
 
         using var check = await seller.PostAsync($"{sessionPath}/check", null);
@@ -436,6 +472,15 @@ public sealed class SellerSlotMaintenanceIntegrationTests(ApiFactory factory) : 
         using var submit = await staff.PostAsJsonAsync($"{taskPath}/transition",
             new TransitionStaffTask(2, "SUBMITTED", "Đã lấy hoa và đóng cửa"));
         Assert.Equal(HttpStatusCode.OK, submit.StatusCode);
+        slots = await seller.GetFromJsonAsync<List<SellerSlotResponse>>(slotsPath);
+        Assert.Equal(new SellerSlotInventoryTask(taskId, "REMOVE", "SUBMITTED", 3, true),
+            Assert.Single(slots!).InventoryTask);
+
+        using var approved = await seller.PostAsJsonAsync(SellerTask(taskId),
+            new TransitionStaffTask(3, "COMPLETED", "Đã xác nhận kết quả thu hồi"));
+        Assert.Equal(HttpStatusCode.OK, approved.StatusCode);
+        slots = await seller.GetFromJsonAsync<List<SellerSlotResponse>>(slotsPath);
+        Assert.Null(Assert.Single(slots!).InventoryTask);
     }
 
     [Fact]

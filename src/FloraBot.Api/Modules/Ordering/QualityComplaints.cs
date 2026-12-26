@@ -2,6 +2,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using DotNetCore.CAP;
 using FloraBot.Api.Infrastructure;
+using FloraBot.Api.Modules.KioskOps;
 using FloraBot.Api.Modules.Notify;
 using Npgsql;
 using NpgsqlTypes;
@@ -168,6 +169,14 @@ public static class QualityComplaints
         {
             await using var setup = new NpgsqlCommand("SET LOCAL lock_timeout='5s'; SELECT flow.reset_clock()", connection, transaction);
             await setup.ExecuteNonQueryAsync(ct);
+            if (flow == "plan_quality_replacement"
+                && Guid.TryParse(http.User.FindFirstValue("seller_id"), out var sellerId))
+            {
+                var slotId = (Guid)args.Single(arg => arg.Key == "slot").Value;
+                await SlotInventoryAssignments.LockAsync(connection, transaction, slotId, ct);
+                if (await SlotInventoryAssignments.HasActiveAsync(connection, transaction, slotId, sellerId, ct))
+                    return SlotInventoryAssignments.Conflict();
+            }
             var watermark = await TransactionChanges.WatermarkAsync(connection, transaction, ct);
             // flow and argument names come only from this file's fixed route definitions.
             await using var command = new NpgsqlCommand($"SELECT flow.{flow}(@id,@actor,@version{string.Concat(args.Select(a => ",@" + a.Key))})", connection, transaction);

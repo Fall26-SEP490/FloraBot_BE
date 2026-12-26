@@ -18,7 +18,7 @@ internal static class StaffInventoryTasks
     public static void MapStaffInventoryTasks(this WebApplication app)
     {
         app.MapPost("/api/me/inventory-tasks", AssignAsync).RequireAuthorization("Seller").WithTags("KioskOps")
-            .Produces<StaffTaskResult>();
+            .Produces<StaffTaskResult>().ProducesProblem(409);
         app.MapGet("/api/staff/tasks/{taskId:guid}/inventory-maintenance", ReadAsync)
             .RequireAuthorization("SellerStaff").WithTags("KioskOps").Produces<StaffInventoryScope>();
         app.MapPost("/api/staff/tasks/{taskId:guid}/inventory-maintenance/access", IssueAsync)
@@ -44,8 +44,12 @@ internal static class StaffInventoryTasks
 
         await using var connection = await data.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
+        await SlotInventoryAssignments.LockAsync(connection, transaction, input.SlotId, ct);
         await using var command = new NpgsqlCommand("""
-            SELECT 1 FROM kiosk_ops.slots s
+            SELECT s.status,
+                s.hold_order_id IS NOT NULL AND (s.hold_until IS NULL OR s.hold_until > CURRENT_TIMESTAMP),
+                EXISTS (SELECT 1 FROM kiosk_ops.staff_inventory_tasks i WHERE i.task_id=@id AND i.slot_id=s.id)
+            FROM kiosk_ops.slots s
             JOIN kiosk_ops.kiosks k ON k.id=s.kiosk_id
             WHERE s.id=@slot AND k.id=@kiosk AND s.zone='WALK_IN'
                 AND s.current_seller_id=@seller AND k.seller_id=@seller
@@ -59,7 +63,34 @@ internal static class StaffInventoryTasks
         command.Parameters.AddWithValue("seller", sellerId);
         command.Parameters.Add("bouquet", NpgsqlDbType.Uuid).Value = (object?)input.ExpectedBouquetId ?? DBNull.Value;
         command.Parameters.Add("product", NpgsqlDbType.Uuid).Value = (object?)input.ProductId ?? DBNull.Value;
-        if (await command.ExecuteScalarAsync(ct) is null) return Results.NotFound();
+        command.Parameters.AddWithValue("id", input.Id);
+        bool alreadyAssigned;
+        bool slotAvailable;
+        await using (var slot = await command.ExecuteReaderAsync(ct))
+        {
+            if (!await slot.ReadAsync(ct)) return Results.NotFound();
+            alreadyAssigned = slot.GetBoolean(2);
+            var status = slot.GetString(0);
+            slotAvailable = !slot.GetBoolean(1) && (input.Action == "LOAD"
+                ? status == "RENTED_EMPTY" : status is "STOCKED" or "PENDING_REMOVAL");
+        }
+
+        if (!alreadyAssigned)
+        {
+            if (await SlotInventoryAssignments.HasActiveAsync(connection, transaction, input.SlotId, sellerId, ct))
+                return SlotInventoryAssignments.Conflict();
+
+            command.CommandText = """
+                SELECT 1 FROM kiosk_ops.slot_maintenance_sessions
+                WHERE slot_id=@slot AND stage NOT IN ('Completed','Recovered')
+                UNION ALL
+                SELECT 1 FROM kiosk_ops.quality_replacements r
+                JOIN kiosk_ops.staff_tasks t ON t.id=r.task_id
+                WHERE r.slot_id=@slot AND t.seller_id=@seller AND r.state='PLANNED'
+                """;
+            if (!slotAvailable || await command.ExecuteScalarAsync(ct) is not null)
+                return Results.Problem(statusCode: 409, detail: "Ô đang được sử dụng hoặc chưa sẵn sàng để giao việc.");
+        }
 
         command.CommandText = """
             SELECT flow.assign_staff_task(@id,@actor,@staff,'DELIVERY',@kiosk,@seller,NULL,@instructions);
@@ -68,7 +99,6 @@ internal static class StaffInventoryTasks
                 WHERE NOT EXISTS (SELECT 1 FROM kiosk_ops.staff_preorder_tasks WHERE task_id=@id)
                 ON CONFLICT(task_id) DO NOTHING;
             """;
-        command.Parameters.AddWithValue("id", input.Id);
         command.Parameters.AddWithValue("actor", actorId);
         command.Parameters.AddWithValue("staff", input.AssigneeId);
         command.Parameters.AddWithValue("action", input.Action);
@@ -77,12 +107,13 @@ internal static class StaffInventoryTasks
         {
             await command.ExecuteNonQueryAsync(ct);
             command.CommandText = """
-                SELECT 1 FROM kiosk_ops.staff_inventory_tasks WHERE task_id=@id AND slot_id=@slot AND action=@action
-                  AND expected_bouquet_id IS NOT DISTINCT FROM @bouquet AND product_id IS NOT DISTINCT FROM @product
+                SELECT t.version FROM kiosk_ops.staff_inventory_tasks i JOIN kiosk_ops.staff_tasks t ON t.id=i.task_id
+                WHERE i.task_id=@id AND i.slot_id=@slot AND i.action=@action
+                  AND i.expected_bouquet_id IS NOT DISTINCT FROM @bouquet AND i.product_id IS NOT DISTINCT FROM @product
                 """;
-            if (await command.ExecuteScalarAsync(ct) is null) return Results.Conflict();
+            if (await command.ExecuteScalarAsync(ct) is not int version) return Results.Conflict();
             await transaction.CommitAsync(ct);
-            return Results.Ok(new StaffTaskResult(input.Id));
+            return Results.Ok(new StaffTaskResult(input.Id, version));
         }
         catch (PostgresException ex) when (ex.SqlState is "42501" or "22023" or "40001" or "40P01")
         {

@@ -39,7 +39,8 @@ public sealed record SellerSlotResponse(Guid Id, Guid KioskId, string SlotCode, 
     string? BouquetStatus = null, Guid? OrderId = null, string? OrderCode = null,
     string? OrderStatus = null, string? PaymentStatus = null,
     bool SensorEnabled = false, bool SensorReady = false, bool ManualRetryEnabled = false,
-    DateTime? FaultReportedAt = null);
+    DateTime? FaultReportedAt = null, SellerSlotInventoryTask? InventoryTask = null);
+public sealed record SellerSlotInventoryTask(Guid Id, string Action, string Status, int Version, bool CanCancel);
 
 public static class ReadEndpoints
 {

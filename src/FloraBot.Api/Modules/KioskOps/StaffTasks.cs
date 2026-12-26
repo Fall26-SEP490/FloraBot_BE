@@ -199,7 +199,36 @@ public static class StaffTasks
         if (input.Version < 1 ||
             (!string.IsNullOrWhiteSpace(input.Report) && !ValidReport(input.Report)) ||
             input.Status is not ("IN_PROGRESS" or "SUBMITTED" or "COMPLETED" or "CANCELLED")) return Results.BadRequest();
-        await using var command = data.CreateCommand("""
+        await using var connection = await data.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        var actor = Actor(http);
+        if (input.Status == "CANCELLED")
+        {
+            // Starting a staff session shares the task row through commit.
+            await using var guard = new NpgsqlCommand("""
+                SELECT t.id
+                FROM kiosk_ops.staff_tasks t
+                JOIN kiosk_ops.staff_inventory_tasks i ON i.task_id=t.id
+                JOIN kiosk_ops.slots s ON s.id=i.slot_id
+                JOIN identity.users u ON u.id=@actor AND u.status='ACTIVE'
+                WHERE t.id=@id AND s.zone='WALK_IN' AND t.status IN ('ASSIGNED','IN_PROGRESS','SUBMITTED')
+                  AND (u.role='ADMIN' OR (u.role='SELLER' AND u.seller_id=t.seller_id))
+                  AND NOT EXISTS (SELECT 1 FROM kiosk_ops.staff_quality_tasks q WHERE q.task_id=t.id)
+                FOR UPDATE OF t
+                """, connection, transaction);
+            guard.Parameters.AddWithValue("actor", actor);
+            guard.Parameters.AddWithValue("id", taskId);
+            if (await guard.ExecuteScalarAsync(ct) is not null)
+            {
+                guard.CommandText = """
+                    SELECT 1 FROM kiosk_ops.slot_maintenance_sessions
+                    WHERE id=@id AND stage NOT IN ('Completed','Recovered')
+                    """;
+                if (await guard.ExecuteScalarAsync(ct) is not null)
+                    return Results.Problem(statusCode: 409, detail: "Chờ phiên thao tác tại ô kết thúc trước khi hủy công việc.");
+            }
+        }
+        await using var command = new NpgsqlCommand("""
             SELECT CASE WHEN @status='COMPLETED' AND EXISTS (
                 SELECT 1 FROM kiosk_ops.staff_tasks t JOIN ordering.disputes d ON d.id=t.incident_id
                 WHERE t.id=@id AND t.kind='INCIDENT' AND d.slot_id IS NOT NULL)
@@ -218,11 +247,16 @@ public static class StaffTasks
             )) AND (@status<>'SUBMITTED' OR NOT EXISTS (
                 SELECT 1 FROM kiosk_ops.staff_tasks task
                 WHERE task.id=@id AND task.kind='INCIDENT'))
-            """);
-        command.Parameters.AddWithValue("id", taskId); command.Parameters.AddWithValue("actor", Actor(http));
+            """, connection, transaction);
+        command.Parameters.AddWithValue("id", taskId); command.Parameters.AddWithValue("actor", actor);
         command.Parameters.AddWithValue("version", input.Version); command.Parameters.AddWithValue("status", input.Status);
         command.Parameters.AddWithValue("report", NpgsqlDbType.Text, (object?)input.Report?.Trim() ?? DBNull.Value);
-        try { return await command.ExecuteScalarAsync(ct) is int version ? Results.Ok(new StaffTaskResult(taskId, version)) : Results.Conflict(); }
+        try
+        {
+            if (await command.ExecuteScalarAsync(ct) is not int version) return Results.Conflict();
+            await transaction.CommitAsync(ct);
+            return Results.Ok(new StaffTaskResult(taskId, version));
+        }
         catch (PostgresException ex) when (Handled(ex)) { return Problem(ex); }
     }
 

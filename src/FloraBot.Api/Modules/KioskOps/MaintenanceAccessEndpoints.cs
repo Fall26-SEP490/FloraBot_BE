@@ -16,7 +16,7 @@ internal static class MaintenanceAccessEndpoints
     {
         app.MapPost("/api/me/maintenance-access", IssueAsync)
             .RequireAuthorization("Seller").RequireRateLimiting("maintenance-code-issue").WithTags("KioskOps")
-            .Produces<MaintenanceAccessIssued>().ProducesProblem(400).Produces(404);
+            .Produces<MaintenanceAccessIssued>().ProducesProblem(400).Produces(404).ProducesProblem(409);
         app.MapPost("/api/me/maintenance-open", OpenFromWebAsync)
             .RequireAuthorization("Seller").RequireRateLimiting("maintenance-code-issue").WithTags("KioskOps")
             .Produces<SlotMaintenanceSessionResponse>().Produces<ManualUnlockRetryResponse>()
@@ -117,6 +117,9 @@ internal static class MaintenanceAccessEndpoints
         scope.Parameters.AddWithValue("operation", input.Operation);
         scope.Parameters.AddWithValue("session", input.SessionId);
         if (await scope.ExecuteScalarAsync(ct) is null) return Results.NotFound();
+        if (input.Operation == "START"
+            && await SlotInventoryAssignments.HasActiveAsync(connection, transaction, input.SlotId, sellerId, ct))
+            return SlotInventoryAssignments.Conflict();
 
         var issued = await store.IssueAsync(connection, transaction,
             new(input.KioskId, input.SlotId, sellerId, actorId, "SELLER", null, input.Operation,

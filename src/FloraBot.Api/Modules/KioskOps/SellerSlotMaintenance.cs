@@ -298,6 +298,7 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
 
         try
         {
+            await SlotInventoryAssignments.LockAsync(connection, transaction, slotId, ct);
             var verified = confirmAccess is null ? MaintenanceAccessVerification.Valid
                 : await confirmAccess(connection, transaction, ct);
             if (verified != MaintenanceAccessVerification.Valid)
@@ -321,6 +322,11 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
 
             if (!auth.AssignmentActive)
                 return Results.Problem(statusCode: 409, detail: "Ô không còn được phân công hoạt động cho shop.");
+
+            var staffTask = auth.Actor.Role == "SELLER_STAFF" ? (Guid?)input.Id : null;
+            if (auth.Slot.Zone == "WALK_IN"
+                && await SlotInventoryAssignments.HasActiveAsync(connection, transaction, slotId, sellerId, ct, staffTask))
+                return SlotInventoryAssignments.Conflict();
 
             if (auth.Kiosk.Status != "ONLINE")
                 return Results.Problem(statusCode: 409, detail: "Kiosk hiện đang ngoại tuyến.");

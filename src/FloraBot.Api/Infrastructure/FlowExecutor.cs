@@ -79,11 +79,21 @@ public sealed class FlowExecutor(NpgsqlDataSource dataSource, IDataProtectionPro
             managerCheck.Parameters.AddWithValue("actor", Guid.Parse(actor!));
             await managerCheck.ExecuteNonQueryAsync(ct);
         }
+        var inventorySlotId = name is "stock_bouquet" or "return_to_seller"
+            && args.TryGetValue("p_slot", out var targetSlot) && targetSlot.TryGetGuid(out var slotId)
+            ? (Guid?)slotId : null;
+        if (inventorySlotId is { } inventorySlot)
+            await SlotInventoryAssignments.LockAsync(connection, transaction, inventorySlot, ct);
+
         // Authorization and flow run under one transaction; selected resources are locked against reassignment.
         var denied = await ResourceAccess.CheckAsync(connection, transaction, user, name, args, ct);
         if (denied is not null) return denied;
-        if (name is "stock_bouquet" or "return_to_seller" && args.TryGetValue("p_slot", out var targetSlot) && targetSlot.TryGetGuid(out var sId))
+        if (inventorySlotId is { } sId)
         {
+            if (Guid.TryParse(user.FindFirstValue("seller_id"), out var inventorySeller)
+                && await SlotInventoryAssignments.HasActiveAsync(connection, transaction, sId, inventorySeller, ct))
+                return SlotInventoryAssignments.Conflict();
+
             await using var checkCap = new NpgsqlCommand("SELECT 1 FROM kiosk_ops.slot_sensor_capabilities WHERE slot_id = @slot AND enabled = true", connection, transaction);
             checkCap.Parameters.AddWithValue("slot", sId);
             if (await checkCap.ExecuteScalarAsync(ct) is not null)

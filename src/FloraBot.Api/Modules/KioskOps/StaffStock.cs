@@ -27,13 +27,17 @@ public static class StaffStock
             var transaction = (NpgsqlTransaction)outbox.DbTransaction!;
             try
             {
+                await SlotInventoryAssignments.LockAsync(connection, transaction, input.SlotId, ct);
+                bool replay;
+                Guid sellerId;
                 // Lock the assignment before the stock routine updates the same row.
                 await using (var scope = new NpgsqlCommand("""
                     SELECT t.status,
                            (EXISTS (SELECT 1 FROM kiosk_ops.staff_inventory_tasks i WHERE i.task_id=t.id)
                              OR EXISTS(SELECT 1 FROM kiosk_ops.staff_quality_tasks q WHERE q.task_id=t.id)),
                            EXISTS (SELECT 1 FROM kiosk_ops.staff_stock_actions a
-                                   WHERE a.id=@operation AND a.task_id=t.id AND a.actor_id=u.id)
+                                   WHERE a.id=@operation AND a.task_id=t.id AND a.actor_id=u.id),
+                           t.seller_id
                     FROM kiosk_ops.staff_tasks t
                     JOIN identity.users u ON u.id=@actor AND u.seller_id=t.seller_id
                     WHERE t.id=@task AND t.assignee_id=u.id AND t.kind='DELIVERY'
@@ -47,9 +51,14 @@ public static class StaffStock
                     await using var reader = await scope.ExecuteReaderAsync(ct);
                     if (!await reader.ReadAsync(ct)) return Results.NotFound();
                     if (reader.GetBoolean(1)) return Results.Forbid();
-                    if (reader.GetString(0) != "IN_PROGRESS" && !reader.GetBoolean(2))
+                    replay = reader.GetBoolean(2);
+                    sellerId = reader.GetGuid(3);
+                    if (reader.GetString(0) != "IN_PROGRESS" && !replay)
                         return Results.BadRequest();
                 }
+
+                if (!replay && await SlotInventoryAssignments.HasActiveAsync(connection, transaction, input.SlotId, sellerId, ct))
+                    return SlotInventoryAssignments.Conflict();
 
                 await using (var checkCap = new NpgsqlCommand("SELECT 1 FROM kiosk_ops.slot_sensor_capabilities WHERE slot_id = @slot AND enabled = true", connection, transaction))
                 {

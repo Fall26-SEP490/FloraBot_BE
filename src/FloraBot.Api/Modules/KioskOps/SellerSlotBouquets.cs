@@ -28,6 +28,10 @@ public static class SellerSlotBouquets
             await using var connection = await data.OpenConnectionAsync(ct);
             using var outbox = await connection.BeginTransactionAsync(publisher, cancellationToken: ct);
             var transaction = (NpgsqlTransaction)outbox.DbTransaction!;
+            await SlotInventoryAssignments.LockAsync(connection, transaction, slotId, ct);
+            if (Guid.TryParse(http.User.FindFirstValue("seller_id"), out var sellerId)
+                && await SlotInventoryAssignments.HasActiveAsync(connection, transaction, slotId, sellerId, ct))
+                return SlotInventoryAssignments.Conflict();
 
             await using (var checkCap = new NpgsqlCommand("SELECT 1 WHERE flow.check_seller_slot_sensor_monitored(@kiosk, @slot, @actor) IS NOT NULL", connection, transaction))
             {
