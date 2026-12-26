@@ -9,7 +9,7 @@ namespace FloraBot.Api.Modules.KioskOps;
 
 public sealed record AssignStaffTask(Guid Id, Guid AssigneeId, string Kind, Guid KioskId, Guid? SellerId, Guid? IncidentId, string Instructions);
 public sealed record CreateSellerDeliveryTask(Guid AssigneeId, Guid KioskId, string Instructions);
-public sealed record TransitionStaffTask(int Version, string Status, string? Report);
+public sealed record TransitionStaffTask(int Version, string Status, string? Report = null);
 public sealed record ReassignStaffTask(int Version, Guid AssigneeId, string Reason);
 public sealed record EditStaffTaskInstructions(int Version, string Instructions);
 public sealed record StaffTaskResult(Guid Id, int? Version = null);
