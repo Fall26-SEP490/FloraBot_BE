@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using FloraBot.Api.Data;
+using FloraBot.Api.Infrastructure;
 using FloraBot.Api.Modules.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Npgsql;
@@ -25,9 +26,10 @@ public static class StaffTasks
     public static void MapStaffTasks(this WebApplication app)
     {
         // Delivery scopes
-        app.MapGet("/api/admin/staff-delivery-scopes", async (NpgsqlDataSource data, HttpContext http, CancellationToken ct) =>
+        app.MapGet("/api/admin/staff-delivery-scopes", async (int? page, int? pageSize, NpgsqlDataSource data, HttpContext http, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
+            var paging = PageRequest.Create(page, pageSize);
             var sellers = await StaffIdentityRead.ActiveSellers(data, ct);
             await using var command = data.CreateCommand("""
                 SELECT slot.current_seller_id,k.id,k.name,k.address
@@ -36,19 +38,24 @@ public static class StaffTasks
                 WHERE slot.current_seller_id=ANY(@sellers) AND k.status<>'DISABLED' AND slot.status NOT IN ('FREE','PENDING_RELEASE')
                 GROUP BY slot.current_seller_id,k.id,k.name,k.address
                 ORDER BY k.name,slot.current_seller_id,k.id
+                LIMIT @limit OFFSET @offset
                 """);
             command.Parameters.AddWithValue("sellers", sellers.Keys.ToArray());
+            command.Parameters.AddWithValue("limit", paging.PageSize + 1);
+            command.Parameters.AddWithValue("offset", paging.Offset);
             await using var reader = await command.ExecuteReaderAsync(ct);
             var rows = new List<StaffDeliveryScope>();
             while (await reader.ReadAsync(ct)) rows.Add(new(reader.GetGuid(0), sellers[reader.GetGuid(0)], reader.GetGuid(1), reader.GetString(2), reader.GetString(3)));
-            return Results.Ok(rows);
-        }).RequireAuthorization("Admin").Produces<List<StaffDeliveryScope>>();
+            return Results.Ok(paging.CreateResponse(rows));
+        }).RequireAuthorization("Admin").Produces<PagedListResponse<StaffDeliveryScope>>();
 
-        app.MapGet("/api/sellers/{sellerId:guid}/staff-delivery-scopes", async (Guid sellerId, NpgsqlDataSource data, HttpContext http, CancellationToken ct) =>
+        app.MapGet("/api/sellers/{sellerId:guid}/staff-delivery-scopes", async (Guid sellerId, int? page, int? pageSize, NpgsqlDataSource data, HttpContext http, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
+            var paging = PageRequest.Create(page, pageSize);
             var sellers = await StaffIdentityRead.ActiveSellers(data, ct);
-            if (!sellers.TryGetValue(sellerId, out var shopName)) return Results.Ok(new List<StaffDeliveryScope>());
+            if (!sellers.TryGetValue(sellerId, out var shopName))
+                return Results.Ok(new PagedListResponse<StaffDeliveryScope>([], paging.Page, paging.PageSize, false));
             await using var command = data.CreateCommand("""
                 SELECT slot.current_seller_id,k.id,k.name,k.address
                 FROM kiosk_ops.slots slot
@@ -56,35 +63,42 @@ public static class StaffTasks
                 WHERE slot.current_seller_id=@seller AND k.status<>'DISABLED' AND slot.status NOT IN ('FREE','PENDING_RELEASE')
                 GROUP BY slot.current_seller_id,k.id,k.name,k.address
                 ORDER BY k.name,k.id
+                LIMIT @limit OFFSET @offset
                 """);
             command.Parameters.AddWithValue("seller", sellerId);
+            command.Parameters.AddWithValue("limit", paging.PageSize + 1);
+            command.Parameters.AddWithValue("offset", paging.Offset);
             await using var reader = await command.ExecuteReaderAsync(ct);
             var rows = new List<StaffDeliveryScope>();
             while (await reader.ReadAsync(ct)) rows.Add(new(reader.GetGuid(0), shopName, reader.GetGuid(1), reader.GetString(2), reader.GetString(3)));
-            return Results.Ok(rows);
-        }).RequireAuthorization("Merchant", "SameSeller").Produces<List<StaffDeliveryScope>>();
+            return Results.Ok(paging.CreateResponse(rows));
+        }).RequireAuthorization("Merchant", "SameSeller").Produces<PagedListResponse<StaffDeliveryScope>>();
 
         // Staff directories
-        app.MapGet("/api/admin/staff", async (FloraDbContext db, HttpContext http, CancellationToken ct) =>
+        app.MapGet("/api/admin/staff", async (int? page, int? pageSize, FloraDbContext db, HttpContext http, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
-            return Results.Ok(await StaffIdentityRead.ActiveStaff(db, ct));
-        }).RequireAuthorization("Admin").Produces<List<StaffDirectoryItem>>();
+            var paging = PageRequest.Create(page, pageSize);
+            return Results.Ok(paging.CreateResponse(await StaffIdentityRead.ActiveStaff(db, paging, ct)));
+        }).RequireAuthorization("Admin").Produces<PagedListResponse<StaffDirectoryItem>>();
 
-        app.MapGet("/api/operations/staff", async (FloraDbContext db, NpgsqlDataSource data, HttpContext http, CancellationToken ct) =>
+        app.MapGet("/api/operations/staff", async (int? page, int? pageSize, FloraDbContext db, NpgsqlDataSource data, HttpContext http, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
+            var paging = PageRequest.Create(page, pageSize);
             var managerId = Actor(http);
             var allowedKiosks = await StaffTaskAccess.ManagerKiosks(data, managerId, ct);
-            if (allowedKiosks.Count == 0) return Results.Ok(new List<StaffDirectoryItem>());
-            return Results.Ok(await StaffIdentityRead.ActiveTechnicians(db, ct));
-        }).RequireAuthorization("OperationsManager").Produces<List<StaffDirectoryItem>>();
+            if (allowedKiosks.Count == 0)
+                return Results.Ok(new PagedListResponse<StaffDirectoryItem>([], paging.Page, paging.PageSize, false));
+            return Results.Ok(paging.CreateResponse(await StaffIdentityRead.ActiveTechnicians(db, paging, ct)));
+        }).RequireAuthorization("OperationsManager").Produces<PagedListResponse<StaffDirectoryItem>>();
 
-        app.MapGet("/api/sellers/{sellerId:guid}/staff", async (Guid sellerId, FloraDbContext db, HttpContext http, CancellationToken ct) =>
+        app.MapGet("/api/sellers/{sellerId:guid}/staff", async (Guid sellerId, int? page, int? pageSize, FloraDbContext db, HttpContext http, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
-            return Results.Ok(await StaffIdentityRead.ActiveSellerStaff(db, sellerId, ct));
-        }).RequireAuthorization("Merchant", "SameSeller").Produces<List<StaffDirectoryItem>>();
+            var paging = PageRequest.Create(page, pageSize);
+            return Results.Ok(paging.CreateResponse(await StaffIdentityRead.ActiveSellerStaff(db, sellerId, paging, ct)));
+        }).RequireAuthorization("Merchant", "SameSeller").Produces<PagedListResponse<StaffDirectoryItem>>();
 
         // Task listings
         app.MapGet("/api/admin/staff-tasks", (int? page, string? status, NpgsqlDataSource data, HttpContext http, CancellationToken ct) =>

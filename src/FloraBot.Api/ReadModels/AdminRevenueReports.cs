@@ -1,4 +1,5 @@
 using System.Text.Json;
+using FloraBot.Api.Infrastructure;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -14,21 +15,25 @@ public static class AdminRevenueReports
         app.MapGet("/api/admin/revenue/{kind}", ReadAsync)
             .RequireAuthorization("Admin").Produces<AdminRevenuePage>();
         app.MapGet("/api/admin/sellers/{sellerId:guid}/report-kiosks", async (
-            Guid sellerId, NpgsqlDataSource data, HttpContext http, CancellationToken ct) =>
+            Guid sellerId, int? page, int? pageSize, NpgsqlDataSource data, HttpContext http, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
+            var paging = PageRequest.Create(page, pageSize);
             await using var command = data.CreateCommand("""
                 SELECT k.id,k.code,k.name FROM kiosk_ops.kiosks k
                 WHERE EXISTS (SELECT 1 FROM ordering.orders o WHERE o.kiosk_id=k.id AND o.seller_id=@seller)
                    OR EXISTS (SELECT 1 FROM identity.subscriptions s WHERE s.kiosk_id=k.id AND s.seller_id=@seller)
                 ORDER BY k.code,k.id
+                LIMIT @limit OFFSET @offset
                 """);
             command.Parameters.AddWithValue("seller", sellerId);
+            command.Parameters.AddWithValue("limit", paging.PageSize + 1);
+            command.Parameters.AddWithValue("offset", paging.Offset);
             await using var reader = await command.ExecuteReaderAsync(ct);
             var rows = new List<HistoricalReportKiosk>();
             while (await reader.ReadAsync(ct)) rows.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2)));
-            return Results.Ok(rows);
-        }).RequireAuthorization("Admin").Produces<List<HistoricalReportKiosk>>();
+            return Results.Ok(paging.CreateResponse(rows));
+        }).RequireAuthorization("Admin").Produces<PagedListResponse<HistoricalReportKiosk>>();
     }
 
     private static async Task<IResult> ReadAsync(string kind, DateOnly? from, DateOnly? to,

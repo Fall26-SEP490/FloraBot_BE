@@ -7,7 +7,7 @@ const groups = {
   Catalog: { sellerMe: ['set_product_status'], seller: ['update_product_price', 'add_product_photo', 'restock_accessory'] },
   KioskOps: { seller: ['release_slot', 'stock_bouquet', 'return_to_seller', 'report_device_fault'], admin: ['assign_kiosk', 'admin_dispose_slot', 'resolve_device_fault', 'set_kiosk_status', 'admin_close_door', 'set_cfg'], kiosk: ['kiosk_heartbeat', 'device_event'] },
   Ordering: { shopping: ['kiosk_checkout', 'request_pickup'], receipt: ['open_dispute', 'submit_refund_info'], admin: ['resolve_dispute'] },
-  Payment: { sellerOnly: ['request_withdrawal'], admin: ['approve_withdrawal', 'pay_withdrawal', 'reject_withdrawal', 'admin_refund', 'create_refund', 'approve_refund', 'confirm_refund', 'reconcile_gateway', 'reconcile_daily'] },
+  Payment: { sellerOnly: ['request_withdrawal'], admin: ['approve_withdrawal', 'pay_withdrawal', 'reject_withdrawal', 'reconcile_gateway', 'reconcile_daily'], operations: ['admin_refund', 'approve_refund', 'confirm_refund'] },
   Ai: { shopping: ['ai_suggest'] },
   Notify: { admin: ['attach'] },
 };
@@ -35,8 +35,8 @@ for (const [module, roles] of Object.entries(groups)) {
       set_product_status: { p_product: 'ProductId', p_status: 'Status' },
     }[name] || {};
     code += `public sealed record ${typeName}(\n${orderedExposed.map(p => `    ${types[p.type]}${isRequestOptional(p) ? '?' : ''} ${requestNames[p.name] || p.name}${isRequestOptional(p) ? ' = null' : ''}`).join(',\n')});\n\n`;
-    const path = name === 'stock_bouquet' || scope === 'sellerMe' ? '/me' : ['seller', 'sellerOnly'].includes(scope) ? '/sellers/{sellerId:guid}' : ['shopping', 'kiosk', 'customer'].includes(scope) ? '/kiosks/{kioskId:guid}' : scope === 'receipt' ? '/receipts' : '/admin';
-    const policy = { seller: 'Merchant', sellerOnly: 'Seller', sellerMe: 'Merchant', admin: 'Admin', shopping: 'Shopping', kiosk: 'Kiosk', customer: 'Customer', receipt: null }[scope];
+    const path = name === 'stock_bouquet' || scope === 'sellerMe' ? '/me' : ['seller', 'sellerOnly'].includes(scope) ? '/sellers/{sellerId:guid}' : ['shopping', 'kiosk', 'customer'].includes(scope) ? '/kiosks/{kioskId:guid}' : scope === 'receipt' ? '/receipts' : scope === 'operations' ? '/operations' : '/admin';
+    const policy = { seller: 'Merchant', sellerOnly: 'Seller', sellerMe: 'Merchant', admin: 'Admin', operations: 'OperationsManager', shopping: 'Shopping', kiosk: 'Kiosk', customer: 'Customer', receipt: null }[scope];
     let authorization = name === 'stock_bouquet' ? '.RequireAuthorization("Seller")' : ['seller', 'sellerOnly'].includes(scope) ? `.RequireAuthorization("${policy}", "SameSeller")` : policy ? `.RequireAuthorization("${policy}")` : '.AllowAnonymous().RequireRateLimiting("receipt")';
     if (name === 'ai_suggest') authorization += '.RequireRateLimiting("advisor")';
     const responseType = { reconcile_gateway: 'GatewayReconciliationResult', reconcile_daily: 'DailyReconciliationResult' }[name] || 'FlowResult';

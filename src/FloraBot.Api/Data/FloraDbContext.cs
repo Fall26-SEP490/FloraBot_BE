@@ -588,6 +588,7 @@ public partial class FloraDbContext : DbContext
             entity.Property(e => e.Kind).HasColumnName("kind");
             entity.Property(e => e.OrderId).HasColumnName("order_id");
             entity.Property(e => e.PaidAt).HasColumnName("paid_at");
+            entity.Property(e => e.IsDirectReceipt).HasColumnName("is_direct_receipt");
             entity.Property(e => e.ParentPaymentId).HasColumnName("parent_payment_id");
             entity.Property(e => e.Purpose).HasColumnName("purpose");
             entity.Property(e => e.RawPayload)

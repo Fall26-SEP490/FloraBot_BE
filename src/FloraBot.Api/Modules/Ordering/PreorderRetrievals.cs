@@ -22,7 +22,7 @@ public static class PreorderRetrievals
         app.MapGet("/api/sellers/{sellerId:guid}/preorder-retrievals", ListAsync)
             .RequireAuthorization("Seller", "SameSeller").WithTags("Ordering")
             .WithSummary("Các đơn đặt trước quá hạn cần shop thu hồi hoa")
-            .Produces<List<PreorderRetrievalItem>>();
+            .Produces<PagedListResponse<PreorderRetrievalItem>>();
         app.MapPost("/api/sellers/{sellerId:guid}/preorder-retrievals/{requestId:guid}/assignment", AssignAsync)
             .RequireAuthorization("Seller", "SameSeller").WithTags("Ordering")
             .WithSummary("Giao việc thu hồi hoa preorder quá hạn cho nhân viên shop")
@@ -33,9 +33,10 @@ public static class PreorderRetrievals
             .Produces<PreorderStorePickupResult>().ProducesProblem(StatusCodes.Status409Conflict);
     }
 
-    private static async Task<IResult> ListAsync(Guid sellerId, HttpContext http, NpgsqlDataSource data, CancellationToken ct)
+    private static async Task<IResult> ListAsync(Guid sellerId, int? page, int? pageSize, HttpContext http, NpgsqlDataSource data, CancellationToken ct)
     {
         if (!SameSeller(http, sellerId)) return Results.Forbid();
+        var paging = PageRequest.Create(page, pageSize);
         await using var cmd = data.CreateCommand("""
             SELECT r.request_id,r.order_id,o.order_code,p.name,k.name,s.slot_code,u.full_name,r.state,r.task_id,
                    t.assignee_id,staff.full_name,r.created_at,r.kiosk_id,r.slot_id,r.bouquet_id,
@@ -54,8 +55,11 @@ public static class PreorderRetrievals
               AND w.state IN ('RETRIEVAL_PENDING','STORE_PICKUP_READY','STORE_PICKUP_REVIEW')
               AND r.state<>'COLLECTED'
             ORDER BY r.created_at DESC,r.request_id
+            LIMIT @limit OFFSET @offset
             """);
         cmd.Parameters.AddWithValue("seller", sellerId);
+        cmd.Parameters.AddWithValue("limit", paging.PageSize + 1);
+        cmd.Parameters.AddWithValue("offset", paging.Offset);
         var rows = new List<PreorderRetrievalItem>();
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -68,7 +72,7 @@ public static class PreorderRetrievals
                 reader.IsDBNull(16) ? null : reader.GetString(16),
                 reader.IsDBNull(17) ? null : reader.GetFieldValue<DateTimeOffset>(17),
                 reader.IsDBNull(18) ? null : reader.GetString(18)));
-        return Results.Ok(rows);
+        return Results.Ok(paging.CreateResponse(rows));
     }
 
     private static async Task<IResult> AssignAsync(Guid sellerId, Guid requestId, AssignPreorderRetrievalInput input,

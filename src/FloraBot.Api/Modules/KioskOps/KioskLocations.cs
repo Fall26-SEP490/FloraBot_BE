@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Claims;
 using System.Text.Json;
 using FloraBot.Api.Data;
+using FloraBot.Api.Infrastructure;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -53,6 +54,8 @@ public static class KioskLocations
             double? longitude,
             double? radiusKm,
             int? limit,
+            int? page,
+            int? pageSize,
             FloraDbContext db,
             HttpContext http,
             CancellationToken ct) =>
@@ -90,11 +93,11 @@ public static class KioskLocations
                 }
             }
 
-            var takeLimit = limit ?? 50;
-            if (takeLimit is < 1 or > 100)
+            if (limit is < 1 or > 100 || pageSize is < 1 or > 100)
             {
-                return Results.Problem(statusCode: 400, title: "Dữ liệu không hợp lệ", detail: "Giới hạn kết quả (limit) phải từ 1 đến 100.");
+                return Results.Problem(statusCode: 400, title: "Dữ liệu không hợp lệ", detail: "limit và pageSize phải từ 1 đến 100.");
             }
+            var paging = PageRequest.Create(page, pageSize ?? limit ?? 50);
 
             var candidates = await db.Kiosks.AsNoTracking()
                 .Where(k => k.Status != "DISABLED" && (k.RentalTypeId == null || k.SellerId != null) &&
@@ -135,7 +138,7 @@ public static class KioskLocations
                     .OrderBy(x => x.RawDistance)
                     .ThenBy(x => x.Kiosk.Code, StringComparer.Ordinal)
                     .ThenBy(x => x.Kiosk.Id)
-                    .Take(takeLimit)
+                    .Skip(paging.Offset).Take(paging.PageSize + 1)
                     .Select(x => new KioskLocationItem(
                         x.Kiosk.Id,
                         x.Kiosk.Code,
@@ -169,19 +172,21 @@ public static class KioskLocations
                     .OrderBy(x => x.Name, StringComparer.Ordinal)
                     .ThenBy(x => x.Code, StringComparer.Ordinal)
                     .ThenBy(x => x.Id)
-                    .Take(takeLimit);
+                    .Skip(paging.Offset).Take(paging.PageSize + 1);
             }
 
-            return Results.Ok(items.ToList());
+            return Results.Ok(paging.CreateResponse(items.ToList()));
         })
         .AllowAnonymous()
         .WithTags("KioskOps")
         .WithSummary("Danh sách điểm kiosk hoàn chỉnh cho khách hàng tra cứu và chỉ đường")
-        .Produces<List<KioskLocationItem>>()
+        .Produces<PagedListResponse<KioskLocationItem>>()
         .ProducesProblem(400);
 
         // Seller self-only: derive the shop from the authenticated token.
         app.MapGet("/api/me/kiosks", async (
+            int? page,
+            int? pageSize,
             FloraDbContext db,
             HttpContext http,
             CancellationToken ct) =>
@@ -190,38 +195,40 @@ public static class KioskLocations
             if (!Guid.TryParse(sellerClaim, out var sellerId) || !IsAuthorizedSeller(http, sellerId))
                 return Results.Forbid();
 
-            return await ReadSellerKiosksAsync(sellerId, db, http, ct);
+            return await ReadSellerKiosksAsync(sellerId, page, pageSize, db, http, ct);
         })
         .RequireAuthorization("Seller")
         .WithTags("KioskOps")
         .WithSummary("Danh sách kiosk của seller đang đăng nhập (seller_id lấy từ token)")
-        .Produces<List<SellerKioskDto>>();
+        .Produces<PagedListResponse<SellerKioskDto>>();
 
         // Keep the path-parameter route for existing clients; new clients should use /api/me/kiosks.
         app.MapGet("/api/sellers/{sellerId:guid}/kiosks", async (
             Guid sellerId,
+            int? page,
+            int? pageSize,
             FloraDbContext db,
             HttpContext http,
             CancellationToken ct) =>
         {
             if (!IsAuthorizedSeller(http, sellerId)) return Results.NotFound();
-            return await ReadSellerKiosksAsync(sellerId, db, http, ct);
+            return await ReadSellerKiosksAsync(sellerId, page, pageSize, db, http, ct);
         })
         .RequireAuthorization("Seller", "SameSeller")
         .WithTags("KioskOps")
         .WithSummary("Tương thích cũ: danh sách kiosk thuộc seller; dùng GET /api/me/kiosks cho route tự nhận seller từ token")
-        .Produces<List<SellerKioskDto>>();
+        .Produces<PagedListResponse<SellerKioskDto>>();
 
         app.MapGet("/api/operations/sellers/{sellerId:guid}/kiosks", async (
-            Guid sellerId, FloraDbContext db, HttpContext http, CancellationToken ct) =>
+            Guid sellerId, int? page, int? pageSize, FloraDbContext db, HttpContext http, CancellationToken ct) =>
         {
             if (GetActorId(http.User) is not Guid manager) return Results.Forbid();
-            return await ReadSellerKiosksAsync(sellerId, db, http, ct, manager);
+            return await ReadSellerKiosksAsync(sellerId, page, pageSize, db, http, ct, manager);
         })
         .RequireAuthorization("OperationsManager")
         .WithTags("KioskOps")
         .WithSummary("Danh sách kiosk của shop thuộc phạm vi quản lý")
-        .Produces<List<SellerKioskDto>>().Produces(404);
+        .Produces<PagedListResponse<SellerKioskDto>>().Produces(404);
 
         // Seller submits a location change request; only the assigned Operations Manager applies it.
         app.MapPut("/api/sellers/{sellerId:guid}/kiosks/{kioskId:guid}/location", KioskLocationChange.SubmitAsync)
@@ -274,12 +281,15 @@ public static class KioskLocations
 
     private static async Task<IResult> ReadSellerKiosksAsync(
         Guid sellerId,
+        int? page,
+        int? pageSize,
         FloraDbContext db,
         HttpContext http,
         CancellationToken ct,
         Guid? manager = null)
     {
         http.Response.Headers.CacheControl = "no-store";
+        var paging = PageRequest.Create(page, pageSize);
         var query = db.Kiosks.AsNoTracking().Where(k => k.SellerId == sellerId);
         if (manager is Guid managerId)
         {
@@ -293,8 +303,11 @@ public static class KioskLocations
         var kiosks = await query
             .OrderByDescending(k => k.CreatedAt)
             .ThenBy(k => k.Id)
+            .Skip(paging.Offset).Take(paging.PageSize + 1)
             .ToListAsync(ct);
-        if (manager.HasValue && kiosks.Count == 0) return Results.NotFound();
+        if (manager.HasValue && paging.Page == 1 && kiosks.Count == 0) return Results.NotFound();
+        var hasMore = kiosks.Count > paging.PageSize;
+        kiosks = kiosks.Take(paging.PageSize).ToList();
 
         var result = kiosks.Select(k =>
         {
@@ -318,7 +331,7 @@ public static class KioskLocations
                 canEditLocation);
         }).ToList();
 
-        return Results.Ok(result);
+        return Results.Ok(new PagedListResponse<SellerKioskDto>(result, paging.Page, paging.PageSize, hasMore));
     }
 
     private static bool IsAuthorizedSeller(HttpContext http, Guid sellerId)

@@ -90,6 +90,7 @@ public sealed class PrivateEvidence(IDataProtectionProvider protection, TimeProv
         app.MapGet("/api/operations/refunds/{refundId:guid}/evidence", async (Guid refundId, HttpContext http, NpgsqlDataSource source, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
+            if (!await Payment.FinancialEvidence.ExistsAsync(source, "confirm_refund", refundId, ct)) return Results.NotFound();
             await using var command = source.CreateCommand("SELECT id,created_at FROM notify.attachments WHERE owner_service='payment' AND owner_type='refund' AND owner_id=@id AND phase='PROOF' ORDER BY created_at,id LIMIT 21");
             command.Parameters.AddWithValue("id", refundId);
             await using var reader = await command.ExecuteReaderAsync(ct);
@@ -130,7 +131,19 @@ public sealed class PrivateEvidence(IDataProtectionProvider protection, TimeProv
     {
         http.Response.Headers.CacheControl = "no-store";
         http.Response.Headers["X-Content-Type-Options"] = "nosniff";
-        await using var command = source.CreateCommand("SELECT file_url,mime_type,size_bytes,sha256 FROM notify.attachments WHERE id=@id AND phase IN ('RETURN','EVIDENCE','PROOF') AND (@owner IS NULL OR (owner_service='payment' AND owner_type=@owner)) AND NOT (@owner IS NULL AND ((owner_service='payment' AND owner_type='refund') OR (owner_service='kiosk_ops' AND owner_type='kiosk_application' AND phase='PROOF')))");
+        await using var command = source.CreateCommand("""
+            SELECT a.file_url,a.mime_type,a.size_bytes,a.sha256
+            FROM notify.attachments a
+            WHERE a.id=@id
+              AND a.phase IN ('RETURN','EVIDENCE','PROOF')
+              AND (@owner IS NULL OR (a.owner_service='payment' AND a.owner_type=@owner))
+              AND NOT (@owner IS NULL AND ((a.owner_service='payment' AND a.owner_type='refund') OR (a.owner_service='kiosk_ops' AND a.owner_type='kiosk_application' AND a.phase='PROOF')))
+              AND (@owner IS DISTINCT FROM 'refund' OR EXISTS (
+                    SELECT 1 FROM payment.payments p
+                    WHERE p.id=a.owner_id AND p.kind='REFUND'
+                      AND NOT p.is_direct_receipt AND p.funding_provenance IS DISTINCT FROM 'SELLER_DIRECT'
+              ))
+            """);
         command.Parameters.AddWithValue("id", attachmentId);
         command.Parameters.Add("owner", NpgsqlTypes.NpgsqlDbType.Text).Value = (object?)ownerType ?? DBNull.Value;
         await using var reader = await command.ExecuteReaderAsync(ct);

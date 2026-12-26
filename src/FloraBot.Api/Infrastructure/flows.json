@@ -861,39 +861,6 @@
     "setReturning": false
   },
   {
-    "name": "create_refund",
-    "module": "Payment",
-    "scope": "operations",
-    "params": [
-      {
-        "name": "p_order",
-        "type": "uuid",
-        "optional": false
-      },
-      {
-        "name": "p_amount",
-        "type": "bigint",
-        "optional": false
-      },
-      {
-        "name": "p_reason",
-        "type": "text",
-        "optional": false
-      },
-      {
-        "name": "p_approver",
-        "type": "uuid",
-        "optional": false
-      },
-      {
-        "name": "p_gateway",
-        "type": "text",
-        "optional": true
-      }
-    ],
-    "setReturning": false
-  },
-  {
     "name": "approve_refund",
     "module": "Payment",
     "scope": "operations",

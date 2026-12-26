@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Text.Json;
 using DotNetCore.CAP;
+using FloraBot.Api.Infrastructure;
 using Npgsql;
 
 namespace FloraBot.Api.Modules.KioskOps;
@@ -23,12 +24,13 @@ internal static class MaintenanceAccessEndpoints
             .ProducesProblem(400).Produces(404).ProducesProblem(409);
 
         app.MapGet("/api/kiosks/{kioskId:guid}/maintenance-access/pending", async (
-            Guid kioskId, HttpContext http, NpgsqlDataSource data, CancellationToken ct) =>
+            Guid kioskId, int? page, int? pageSize, HttpContext http, NpgsqlDataSource data, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
             if (!IsAuthenticatedKiosk(http, kioskId)) return Results.Forbid();
-            return Results.Ok(await MaintenanceAccessStore.PendingAsync(data, kioskId, ct));
-        }).RequireAuthorization("Kiosk").WithTags("KioskOps").Produces<List<MaintenanceAccessPending>>();
+            var paging = PageRequest.Create(page, pageSize);
+            return Results.Ok(paging.CreateResponse(await MaintenanceAccessStore.PendingAsync(data, kioskId, paging, ct)));
+        }).RequireAuthorization("Kiosk").WithTags("KioskOps").Produces<PagedListResponse<MaintenanceAccessPending>>();
 
         app.MapPost("/api/me/maintenance-access/{id:guid}/confirm", (
             Guid id, ConfirmMaintenanceAccessRequest input, HttpContext http, NpgsqlDataSource data,

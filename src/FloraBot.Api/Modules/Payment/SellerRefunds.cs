@@ -1,6 +1,8 @@
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text.Json;
+using DotNetCore.CAP;
+using FloraBot.Api.Infrastructure;
 using FloraBot.Api.Modules.Notify;
 using FloraBot.Api.Modules.Ordering;
 using Microsoft.AspNetCore.Builder;
@@ -56,7 +58,8 @@ public sealed record SellerRefundDetailResponse(
     SellerRefundSubmissionDetail? Submission);
 
 public sealed record SellerBankAccessRequest(string Reason);
-public sealed record RejectSellerRefundEvidenceRequest(string Reason);
+public sealed record SellerCreateRefundRequest(Guid OrderId, long Amount, string Reason);
+public sealed record SellerCreateRefundResponse(Guid Id, Guid OrderId, long Amount, string Status, DateTime CreatedAt);
 
 public sealed record SellerSubmitTransferRequest(
     long Amount,
@@ -84,6 +87,66 @@ public static class SellerRefunds
 
     public static void MapSellerRefunds(this IEndpointRouteBuilder app)
     {
+        app.MapPost("/api/sellers/{sellerId:guid}/refunds", async (
+            Guid sellerId,
+            SellerCreateRefundRequest request,
+            NpgsqlDataSource data,
+            ICapPublisher publisher,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            http.Response.Headers.CacheControl = "no-store";
+            if (!Guid.TryParse(http.User.FindFirstValue("sub"), out var actorId))
+                return Results.Unauthorized();
+            if (request.OrderId == Guid.Empty || request.Amount <= 0 ||
+                string.IsNullOrWhiteSpace(request.Reason) || request.Reason.Trim().Length is < 5 or > 500 ||
+                request.Reason.Any(char.IsControl))
+                return Results.Problem(statusCode: StatusCodes.Status400BadRequest,
+                    detail: "Cần chọn đơn, nhập số tiền lớn hơn 0 và nêu lý do hoàn (5–500 ký tự).");
+
+            await using var conn = await data.OpenConnectionAsync(ct);
+            using var outbox = await conn.BeginTransactionAsync(publisher, cancellationToken: ct);
+            var tx = (NpgsqlTransaction)outbox.DbTransaction!;
+            if (!await VerifyActiveSellerOwnerAsync(conn, actorId, sellerId, ct, tx))
+                return Results.Forbid();
+
+            var watermark = await TransactionChanges.WatermarkAsync(conn, tx, ct);
+            Guid refundId;
+            await using (var command = new NpgsqlCommand(
+                "SELECT flow.seller_create_direct_refund(@orderId,@sellerId,@actor,@amount,@reason)", conn, tx))
+            {
+                command.Parameters.AddWithValue("orderId", request.OrderId);
+                command.Parameters.AddWithValue("sellerId", sellerId);
+                command.Parameters.AddWithValue("actor", actorId);
+                command.Parameters.AddWithValue("amount", request.Amount);
+                command.Parameters.AddWithValue("reason", request.Reason.Trim());
+                try
+                {
+                    refundId = (Guid)(await command.ExecuteScalarAsync(ct)
+                        ?? throw new InvalidOperationException("Tạo khoản hoàn không trả về mã."));
+                }
+                catch (PostgresException ex) when (ex.SqlState is "P0001" or "23505")
+                {
+                    return Results.Problem(statusCode: StatusCodes.Status409Conflict,
+                        detail: ex.SqlState == "23505" ? "Mã giao dịch đã được sử dụng." : ex.MessageText);
+                }
+            }
+
+            await RefundEvents.PublishChangedByIdAsync(conn, tx, publisher, refundId, ct);
+            await DomainChanges.PublishAsync(conn, tx, publisher, watermark, ct);
+            await outbox.CommitAsync(ct);
+            return Results.Ok(new SellerCreateRefundResponse(refundId, request.OrderId, request.Amount,
+                "PENDING", DateTime.UtcNow));
+        })
+        .RequireAuthorization("Seller", "SameSeller")
+        .WithTags("Payment")
+        .WithSummary("Seller tự tạo khoản hoàn trực tiếp cho đơn hàng của shop")
+        .Produces<SellerCreateRefundResponse>()
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status403Forbidden)
+        .ProducesProblem(StatusCodes.Status409Conflict);
+
         // 1. GET /api/sellers/{sellerId}/refunds (page/filter)
         app.MapGet("/api/sellers/{sellerId:guid}/refunds", async (
             Guid sellerId,
@@ -146,7 +209,7 @@ public static class SellerRefunds
                         reader.IsDBNull(5) ? null : reader.GetString(5),
                         reader.IsDBNull(6) ? null : reader.GetString(6),
                         reader.GetDateTime(7),
-                        reader.GetBoolean(8),
+                        true,
                         reader.IsDBNull(9) ? null : reader.GetDateTime(9)));
                 }
             }
@@ -208,7 +271,9 @@ public static class SellerRefunds
                 await using var reader = await cmd.ExecuteReaderAsync(ct);
                 if (await reader.ReadAsync(ct))
                 {
-                    var isApproved = reader.GetBoolean(7);
+                    // Seller-owned direct refunds are self-authorized; this compatibility field
+                    // now means the seller may continue its own refund flow.
+                    var isApproved = true;
                     var hasBank = reader.GetBoolean(8);
                     var pStatus = reader.GetString(4);
                     var hasSub = !reader.IsDBNull(9);
@@ -304,8 +369,7 @@ public static class SellerRefunds
                 await tx.RollbackAsync(ct);
                 return Results.Forbid();
             }
-
-            // Lock payment and verify it is an approved direct refund assigned to this seller
+            // Lock payment and verify it is a pending direct refund assigned to this seller.
             Guid orderId;
             string? refundBankName = null;
             string? refundBankHolder = null;
@@ -334,7 +398,6 @@ public static class SellerRefunds
                 }
 
                 var status = reader.GetString(2);
-                var isApproved = reader.GetBoolean(3);
                 orderId = reader.GetGuid(1);
 
                 if (status != "PENDING")
@@ -342,13 +405,6 @@ public static class SellerRefunds
                     await reader.CloseAsync();
                     await tx.RollbackAsync(ct);
                     return Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: "Khoản hoàn tiền không ở trạng thái chờ chi.");
-                }
-
-                if (!isApproved)
-                {
-                    await reader.CloseAsync();
-                    await tx.RollbackAsync(ct);
-                    return Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: "Khoản hoàn tiền cần được quản lý vận hành duyệt trước khi xem thông tin tài khoản.");
                 }
 
                 if (reader.IsDBNull(4) || reader.IsDBNull(5) || reader.IsDBNull(6))
@@ -417,7 +473,7 @@ public static class SellerRefunds
             if (!await VerifyActiveSellerOwnerAsync(conn, actorId, sellerId, ct))
                 return Results.Forbid();
 
-            // Verify refund exists, is approved direct refund in pending status
+            // Verify refund exists and is a direct refund in pending status.
             await using (var checkCmd = new NpgsqlCommand("""
                 SELECT status, is_approved
                 FROM payment.v2_rf_check_evidence_upload_eligibility(@sellerId, @refundId)
@@ -431,9 +487,8 @@ public static class SellerRefunds
                     return Results.NotFound();
 
                 var status = reader.GetString(0);
-                var isApproved = reader.GetBoolean(1);
-                if (status != "PENDING" || !isApproved)
-                    return Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: "Chỉ được tải ảnh chứng từ cho khoản hoàn đã được duyệt và đang chờ chi.");
+                if (status != "PENDING")
+                    return Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: "Chỉ được tải ảnh chứng từ cho khoản hoàn đang chờ chi.");
             }
 
             var binding = TicketBinding(actorId.ToString(), sellerId, refundId);
@@ -448,6 +503,7 @@ public static class SellerRefunds
             Guid refundId,
             SellerSubmitTransferRequest request,
             NpgsqlDataSource data,
+            ICapPublisher publisher,
             PrivateEvidence tickets,
             IDataProtectionProvider protection,
             HttpContext http,
@@ -488,13 +544,15 @@ public static class SellerRefunds
             }
 
             await using var conn = await data.OpenConnectionAsync(ct);
-            await using var tx = await conn.BeginTransactionAsync(ct);
+            using var outbox = await conn.BeginTransactionAsync(publisher, cancellationToken: ct);
+            var tx = (NpgsqlTransaction)outbox.DbTransaction!;
 
             if (!await VerifyActiveSellerOwnerAsync(conn, actorId, sellerId, ct, tx))
             {
                 await tx.RollbackAsync(ct);
                 return Results.Forbid();
             }
+            var watermark = await TransactionChanges.WatermarkAsync(conn, tx, ct);
 
             // Lock payment row and verify conditions
             Guid orderId;
@@ -529,20 +587,12 @@ public static class SellerRefunds
                 orderId = reader.GetGuid(1);
                 expectedAmount = reader.GetInt64(2);
                 var pStatus = reader.GetString(3);
-                var isApproved = reader.GetBoolean(4);
 
                 if (pStatus != "PENDING")
                 {
                     await reader.CloseAsync();
                     await tx.RollbackAsync(ct);
                     return Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: "Khoản hoàn tiền không ở trạng thái chờ chi.");
-                }
-
-                if (!isApproved)
-                {
-                    await reader.CloseAsync();
-                    await tx.RollbackAsync(ct);
-                    return Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: "Khoản hoàn tiền cần được quản lý vận hành duyệt trước khi gửi xác nhận chuyển khoản.");
                 }
 
                 if (reader.IsDBNull(5) || reader.IsDBNull(6) || reader.IsDBNull(7))
@@ -614,7 +664,7 @@ public static class SellerRefunds
                         string.Equals(existingRef, providerRef, StringComparison.OrdinalIgnoreCase) &&
                         existingAmt == request.Amount && existingEvidence == verifiedMedia.Url)
                     {
-                        await tx.CommitAsync(ct);
+                        await outbox.CommitAsync(ct);
                         return Results.Ok(new SellerRefundTransferSubmissionResponse(
                             existingId, refundId, existingRef, existingStatus, existingTransferred, existingCreated));
                     }
@@ -643,6 +693,21 @@ public static class SellerRefunds
                 {
                     await tx.RollbackAsync(ct);
                     return Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: "Mã giao dịch ngân hàng này đã được sử dụng cho khoản hoàn khác.");
+                }
+            }
+
+            await using (var paymentRefCmd = new NpgsqlCommand("""
+                SELECT 1 FROM payment.payments
+                WHERE gateway='MANUAL' AND gateway_txn_id=@ref AND id<>@refundId
+                """, conn, tx))
+            {
+                paymentRefCmd.Parameters.AddWithValue("ref", providerRef);
+                paymentRefCmd.Parameters.AddWithValue("refundId", refundId);
+                if (await paymentRefCmd.ExecuteScalarAsync(ct) is not null)
+                {
+                    await tx.RollbackAsync(ct);
+                    return Results.Problem(statusCode: StatusCodes.Status409Conflict,
+                        detail: "Mã giao dịch ngân hàng này đã được ghi nhận ở một giao dịch khác.");
                 }
             }
 
@@ -726,9 +791,20 @@ public static class SellerRefunds
                     audit.Parameters.AddWithValue("sellerId", sellerId);
                     await audit.ExecuteNonQueryAsync(ct);
                 }
-                await tx.CommitAsync(ct);
+                try
+                {
+                    await ConfirmSellerTransferAsync(conn, tx, refundId, sellerId, actorId, ct);
+                }
+                catch (PostgresException ex) when (ex.SqlState is "P0001" or "23505")
+                {
+                    return Results.Problem(statusCode: StatusCodes.Status409Conflict,
+                        detail: ex.SqlState == "23505" ? "Mã giao dịch đã được sử dụng." : ex.MessageText);
+                }
+                await RefundEvents.PublishChangedByIdAsync(conn, tx, publisher, refundId, ct);
+                await DomainChanges.PublishAsync(conn, tx, publisher, watermark, ct);
+                await outbox.CommitAsync(ct);
                 return Results.Ok(new SellerRefundTransferSubmissionResponse(previousId, refundId, providerRef,
-                    "PENDING_REVIEW", request.TransferredAt.UtcDateTime, DateTime.UtcNow));
+                    "CONFIRMED", request.TransferredAt.UtcDateTime, DateTime.UtcNow));
             }
 
             // Insert seller refund transfer with PENDING_REVIEW
@@ -787,19 +863,30 @@ public static class SellerRefunds
                 await auditCmd.ExecuteNonQueryAsync(ct);
             }
 
-            await tx.CommitAsync(ct);
+            try
+            {
+                await ConfirmSellerTransferAsync(conn, tx, refundId, sellerId, actorId, ct);
+            }
+            catch (PostgresException ex) when (ex.SqlState is "P0001" or "23505")
+            {
+                return Results.Problem(statusCode: StatusCodes.Status409Conflict,
+                    detail: ex.SqlState == "23505" ? "Mã giao dịch đã được sử dụng." : ex.MessageText);
+            }
+            await RefundEvents.PublishChangedByIdAsync(conn, tx, publisher, refundId, ct);
+            await DomainChanges.PublishAsync(conn, tx, publisher, watermark, ct);
+            await outbox.CommitAsync(ct);
 
             return Results.Ok(new SellerRefundTransferSubmissionResponse(
                 submissionId,
                 refundId,
                 providerRef,
-                "PENDING_REVIEW",
+                "CONFIRMED",
                 transferredAtUtc,
                 createdAtUtc));
         })
         .RequireAuthorization("Seller", "SameSeller")
         .WithTags("Payment")
-        .WithSummary("Gửi thông tin xác nhận chuyển khoản hoàn tiền trực tiếp của người bán (chờ quản lý vận hành duyệt)")
+        .WithSummary("Seller xác nhận đã chuyển khoản hoàn trực tiếp; BE chốt refund ngay, không cần quản lý duyệt")
         .Produces<SellerRefundTransferSubmissionResponse>()
         .ProducesProblem(StatusCodes.Status400BadRequest)
         .ProducesProblem(StatusCodes.Status401Unauthorized)
@@ -807,144 +894,6 @@ public static class SellerRefunds
         .ProducesProblem(StatusCodes.Status404NotFound)
         .ProducesProblem(StatusCodes.Status409Conflict);
 
-        // 6. Operations Manager inspection endpoint
-        app.MapGet("/api/operations/refunds/{refundId:guid}/seller-submission", async (
-            Guid refundId,
-            NpgsqlDataSource data,
-            HttpContext http,
-            CancellationToken ct) =>
-        {
-            http.Response.Headers.CacheControl = "no-store";
-
-            await using var conn = await data.OpenConnectionAsync(ct);
-            if (!Guid.TryParse(http.User.FindFirstValue("sub"), out var actor)) return Results.Unauthorized();
-            await using (var active = new NpgsqlCommand("SELECT 1 FROM identity.users WHERE id=@actor AND role='OPERATIONS_MANAGER' AND status='ACTIVE'", conn))
-            {
-                active.Parameters.AddWithValue("actor", actor);
-                if (await active.ExecuteScalarAsync(ct) is null) return Results.Forbid();
-            }
-            await using var cmd = new NpgsqlCommand("""
-                SELECT id,
-                       refund_id,
-                       seller_id,
-                       shop_name,
-                       submitted_by,
-                       submitter_name,
-                       amount,
-                       currency,
-                       receiver_bank_name,
-                       receiver_bank_holder,
-                       provider_reference,
-                       transferred_at,
-                       evidence_attachment_id,
-                       evidence_url,
-                       status,
-                       note,
-                       created_at,
-                       reviewed_by,
-                       reviewed_at
-                FROM payment.v2_rf_get_admin_seller_submission(@refundId)
-                """, conn);
-            cmd.Parameters.AddWithValue("refundId", refundId);
-
-            await using var reader = await cmd.ExecuteReaderAsync(ct);
-            if (!await reader.ReadAsync(ct))
-                return Results.NotFound();
-
-            return Results.Ok(new
-            {
-                Id = reader.GetGuid(0),
-                RefundId = reader.GetGuid(1),
-                SellerId = reader.GetGuid(2),
-                ShopName = reader.GetString(3),
-                SubmittedBy = reader.GetGuid(4),
-                SubmitterName = reader.GetString(5),
-                Amount = reader.GetInt64(6),
-                Currency = reader.GetString(7),
-                ReceiverBankName = reader.GetString(8),
-                ReceiverBankHolder = reader.GetString(9),
-                ProviderReference = reader.GetString(10),
-                TransferredAt = reader.GetDateTime(11),
-                EvidenceAttachmentId = reader.IsDBNull(12) ? null : (Guid?)reader.GetGuid(12),
-                EvidenceUrl = reader.GetString(13),
-                Status = reader.GetString(14),
-                Note = reader.IsDBNull(15) ? null : reader.GetString(15),
-                CreatedAt = reader.GetDateTime(16),
-                ReviewedBy = reader.IsDBNull(17) ? null : (Guid?)reader.GetGuid(17),
-                ReviewedAt = reader.IsDBNull(18) ? null : (DateTime?)reader.GetDateTime(18)
-            });
-        })
-        .RequireAuthorization("OperationsManager")
-        .WithTags("Payment")
-        .WithSummary("Quản lý vận hành xem chi tiết chuyển khoản hoàn tiền trực tiếp của người bán gửi duyệt");
-
-        app.MapPost("/api/operations/refunds/{refundId:guid}/seller-submission/reject", async (
-            Guid refundId, RejectSellerRefundEvidenceRequest input, NpgsqlDataSource data,
-            HttpContext http, CancellationToken ct) =>
-        {
-            http.Response.Headers.CacheControl = "no-store";
-            if (!Guid.TryParse(http.User.FindFirstValue("sub"), out var actor)) return Results.Unauthorized();
-            var reason = input.Reason?.Trim();
-            if (reason is null || reason.Length is < 5 or > 1000 || reason.Any(char.IsControl))
-                return Results.Problem(statusCode: 400, detail: "Lý do từ chối phải có 5–1000 ký tự.");
-            await using var conn = await data.OpenConnectionAsync(ct);
-            await using var tx = await conn.BeginTransactionAsync(ct);
-            await using (var active = new NpgsqlCommand("SELECT 1 FROM identity.users WHERE id=@actor AND role='OPERATIONS_MANAGER' AND status='ACTIVE' FOR SHARE", conn, tx))
-            {
-                active.Parameters.AddWithValue("actor", actor);
-                if (await active.ExecuteScalarAsync(ct) is null) return Results.Forbid();
-            }
-            await using (var refund = new NpgsqlCommand("""
-                SELECT 1 FROM payment.payments
-                WHERE id=@id AND kind='REFUND' AND status='PENDING' AND approved_by IS NOT NULL
-                  AND (funding_provenance='SELLER_DIRECT' OR is_direct_receipt=true)
-                FOR UPDATE
-                """, conn, tx))
-            {
-                refund.Parameters.AddWithValue("id", refundId);
-                if (await refund.ExecuteScalarAsync(ct) is null)
-                    return Results.Problem(statusCode: 409, detail: "Khoản hoàn chưa đủ điều kiện hoặc không còn chờ duyệt chứng từ.");
-            }
-            Guid submissionId;
-            await using (var submission = new NpgsqlCommand("""
-                SELECT id FROM payment.seller_refund_transfers
-                WHERE refund_id=@id AND status='PENDING_REVIEW' AND submitted_by<>@actor
-                FOR UPDATE
-                """, conn, tx))
-            {
-                submission.Parameters.AddWithValue("id", refundId);
-                submission.Parameters.AddWithValue("actor", actor);
-                if (await submission.ExecuteScalarAsync(ct) is not Guid id)
-                    return Results.Problem(statusCode: 409, detail: "Không có chứng từ đang chờ duyệt.");
-                submissionId = id;
-            }
-            await using (var reject = new NpgsqlCommand("""
-                UPDATE payment.seller_refund_transfers
-                SET status='REJECTED',review_reason=@reason,reviewed_by=@actor,
-                    reviewed_at=public.app_now(),updated_at=public.app_now()
-                WHERE id=@id AND status='PENDING_REVIEW'
-                """, conn, tx))
-            {
-                reject.Parameters.AddWithValue("id", submissionId);
-                reject.Parameters.AddWithValue("reason", reason);
-                reject.Parameters.AddWithValue("actor", actor);
-                if (await reject.ExecuteNonQueryAsync(ct) != 1) return Results.Conflict();
-            }
-            await using (var audit = new NpgsqlCommand("""
-                SELECT flow.audit(@actor,'SELLER_REFUND_TRANSFER_REJECTED','payments',@refundId,
-                    jsonb_build_object('transfer_id',@id,'reason',@reason))
-                """, conn, tx))
-            {
-                audit.Parameters.AddWithValue("actor", actor);
-                audit.Parameters.AddWithValue("refundId", refundId);
-                audit.Parameters.AddWithValue("id", submissionId);
-                audit.Parameters.AddWithValue("reason", reason);
-                await audit.ExecuteNonQueryAsync(ct);
-            }
-            await tx.CommitAsync(ct);
-            return Results.Ok(new { refundId, submissionId, status = "REJECTED", reason });
-        }).RequireAuthorization("OperationsManager").WithTags("Payment")
-          .ProducesProblem(400).ProducesProblem(401).ProducesProblem(403).ProducesProblem(409);
     }
 
     private static async Task<bool> VerifyActiveSellerOwnerAsync(
@@ -961,5 +910,16 @@ public static class SellerRefunds
         cmd.Parameters.AddWithValue("actorId", actorId);
         cmd.Parameters.AddWithValue("sellerId", sellerId);
         return await cmd.ExecuteScalarAsync(ct) is not null;
+    }
+
+    private static async Task ConfirmSellerTransferAsync(NpgsqlConnection conn, NpgsqlTransaction tx,
+        Guid refundId, Guid sellerId, Guid actorId, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT flow.seller_confirm_direct_refund(@refundId,@sellerId,@actor)", conn, tx);
+        command.Parameters.AddWithValue("refundId", refundId);
+        command.Parameters.AddWithValue("sellerId", sellerId);
+        command.Parameters.AddWithValue("actor", actorId);
+        await command.ExecuteNonQueryAsync(ct);
     }
 }

@@ -2,6 +2,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using FloraBot.Api.Infrastructure;
 using FloraBot.Api.Data;
 using FloraBot.Api.Data.Entities;
 using FloraBot.Api.Modules.Identity;
@@ -97,14 +98,17 @@ public static partial class KioskApplications
 
     private static void RentalBoard(WebApplication app)
     {
-        app.MapGet("/api/kiosk-leases", async (HttpContext http, NpgsqlDataSource data, CancellationToken ct) =>
+        app.MapGet("/api/kiosk-leases", async (int? page, int? pageSize, HttpContext http, NpgsqlDataSource data, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
+            var paging = PageRequest.Create(page, pageSize);
             await using var cmd = data.CreateCommand("SELECT flow.lease_board(@actor)::text");
             cmd.Parameters.AddWithValue("actor", Actor(http));
-            return Results.Text((string)(await cmd.ExecuteScalarAsync(ct))!, "application/json");
+            using var document = JsonDocument.Parse((string)(await cmd.ExecuteScalarAsync(ct))!);
+            var rows = document.RootElement.EnumerateArray().Select(x => x.Clone()).Skip(paging.Offset).Take(paging.PageSize + 1).ToArray();
+            return Results.Ok(paging.CreateResponse(rows));
         }).RequireAuthorization(p => p.RequireRole("SELLER", "OPERATIONS_MANAGER", "SELLER_STAFF")
-            .RequireAssertion(c => !c.User.HasClaim(x => x.Type == "kiosk_id"))).Produces<JsonArray>();
+            .RequireAssertion(c => !c.User.HasClaim(x => x.Type == "kiosk_id"))).Produces<PagedListResponse<JsonElement>>();
 
         app.MapPost("/api/operations/kiosks/{id:guid}/collection", async (Guid id, CollectionInput input, HttpContext http,
             NpgsqlDataSource data, CancellationToken ct) =>
@@ -128,9 +132,10 @@ public static partial class KioskApplications
             .RequireAuthorization(policy => policy.RequireRole("SELLER", "CUSTOMER", "ADMIN", "OPERATIONS_MANAGER")
                 .RequireAssertion(c => !c.User.HasClaim(x => x.Type == "kiosk_id")));
 
-        group.MapGet("", async (HttpContext http, NpgsqlDataSource data, CancellationToken ct) =>
+        group.MapGet("", async (int? page, int? pageSize, HttpContext http, NpgsqlDataSource data, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
+            var paging = PageRequest.Create(page, pageSize);
             await using var cmd = data.CreateCommand("""
                 SELECT (flow.rental_board(@actor) || jsonb_build_object('acceptances', COALESCE((
                     SELECT jsonb_agg((r.contract_acceptance - 'acceptedBy') ||
@@ -140,7 +145,21 @@ public static partial class KioskApplications
                 ), '[]'::jsonb)))::text
                 """);
             cmd.Parameters.AddWithValue("actor", Actor(http));
-            try { return Results.Text((string)(await cmd.ExecuteScalarAsync(ct))!, "application/json"); }
+            try
+            {
+                var board = JsonNode.Parse((string)(await cmd.ExecuteScalarAsync(ct))!)?.AsObject() ?? new JsonObject();
+                foreach (var key in new[] { "types", "units", "requests", "acceptances" })
+                {
+                    var values = board[key] as JsonArray ?? [];
+                    var rows = values.Skip(paging.Offset).Take(paging.PageSize + 1)
+                        .Select(value => value?.DeepClone()).ToArray();
+                    board[key] = new JsonArray(rows.Take(paging.PageSize).ToArray());
+                    board[$"{key}Page"] = paging.Page;
+                    board[$"{key}PageSize"] = paging.PageSize;
+                    board[$"{key}HasMore"] = rows.Length > paging.PageSize;
+                }
+                return Results.Json(board);
+            }
             catch (PostgresException ex) when (ex.SqlState is "42501" or "P0002") { return Results.Forbid(); }
         }).Produces<JsonObject>()
           .WithDescription("acceptances contains only records owned by the current applicant, with version and original rental details. Each unit includes managedByMe, true only when the current Operations Manager is assigned to that kiosk. Inventory visibility remains unchanged; use managedByMe to show ESP32 configuration actions.");

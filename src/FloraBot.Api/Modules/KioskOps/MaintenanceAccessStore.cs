@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using FloraBot.Api.Infrastructure;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -53,7 +54,7 @@ internal sealed class MaintenanceAccessStore(byte[] key)
         throw new InvalidOperationException("The maintenance access challenge was not issued.");
     }
 
-    public static async Task<List<MaintenanceAccessPending>> PendingAsync(NpgsqlDataSource data, Guid kioskId, CancellationToken ct)
+    public static async Task<List<MaintenanceAccessPending>> PendingAsync(NpgsqlDataSource data, Guid kioskId, PageRequest paging, CancellationToken ct)
     {
         await using var command = data.CreateCommand("""
             SELECT c.id, s.slot_code, c.operation, c.expires_at
@@ -61,9 +62,11 @@ internal sealed class MaintenanceAccessStore(byte[] key)
             JOIN kiosk_ops.slots s ON s.id = c.slot_id AND s.kiosk_id = c.kiosk_id
             WHERE c.kiosk_id = @kiosk AND c.consumed_at IS NULL AND c.expires_at > CURRENT_TIMESTAMP
               AND c.failed_attempts < 5
-            ORDER BY c.created_at, c.id LIMIT 10
+            ORDER BY c.created_at, c.id LIMIT @limit OFFSET @offset
             """);
         command.Parameters.AddWithValue("kiosk", kioskId);
+        command.Parameters.AddWithValue("limit", paging.PageSize + 1);
+        command.Parameters.AddWithValue("offset", paging.Offset);
         await using var reader = await command.ExecuteReaderAsync(ct);
         var challenges = new List<MaintenanceAccessPending>();
         while (await reader.ReadAsync(ct))
