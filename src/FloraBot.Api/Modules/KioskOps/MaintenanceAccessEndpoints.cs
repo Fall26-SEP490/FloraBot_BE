@@ -6,7 +6,7 @@ using Npgsql;
 namespace FloraBot.Api.Modules.KioskOps;
 
 internal sealed record MaintenanceAccessRequest(Guid KioskId, Guid SlotId, string Operation, Guid SessionId,
-    string? Action, Guid? ExpectedBouquetId, Guid? ProductId, string? Reason, Guid? RequestId = null);
+    string? Action, Guid? ExpectedBouquetId, Guid? ProductId, string? Reason = null, Guid? RequestId = null);
 internal sealed record ConfirmMaintenanceAccessRequest(string Code);
 internal sealed record AcceptedMaintenanceAccess(string Status = "ACCEPTED", DateTimeOffset? ExpiresAt = null);
 
@@ -69,7 +69,7 @@ internal static class MaintenanceAccessEndpoints
         input.Operation switch
         {
             "START" => service.StartSessionAsync(input.KioskId, input.SlotId, actorId, sellerId,
-                new(input.SessionId, input.Action!, input.ExpectedBouquetId, input.ProductId, input.Reason!), ct, verify),
+                new(input.SessionId, input.Action!, input.ExpectedBouquetId, input.ProductId, input.Reason), ct, verify),
             "OPEN_NEXT" => service.OpenNextAsync(input.KioskId, input.SlotId, input.SessionId, actorId, sellerId, ct, verify),
             "OPEN_FOR_CHECK" => service.OpenForCheckAsync(input.KioskId, input.SlotId, input.SessionId,
                 actorId, sellerId, new(input.Reason!), ct, verify),
@@ -80,7 +80,9 @@ internal static class MaintenanceAccessEndpoints
         input.KioskId != Guid.Empty && input.SlotId != Guid.Empty && input.SessionId != Guid.Empty
         && input.Operation is ("START" or "OPEN_NEXT" or "OPEN_FOR_CHECK" or "RETRY")
         && (input.Operation != "START" || input.Action is ("LOAD" or "REMOVE" or "REPLACE"))
-        && (input.Operation is not ("START" or "OPEN_FOR_CHECK") || input.Reason?.Trim().Length is >= 5 and <= 500)
+        && (input.Operation is not ("START" or "OPEN_FOR_CHECK") ||
+            (input.Operation == "START" && input.Action == "LOAD" && string.IsNullOrWhiteSpace(input.Reason)) ||
+            input.Reason?.Trim().Length is >= 5 and <= 500)
         && (input.Operation != "RETRY" || (input.RequestId is { } requestId && requestId != Guid.Empty));
 
     private static async Task<IResult> IssueAsync(MaintenanceAccessRequest input, HttpContext http,

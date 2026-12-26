@@ -13,7 +13,7 @@ public sealed record StartSlotMaintenanceRequest(
     string Action,
     Guid? ExpectedBouquetId,
     Guid? ProductId,
-    string Reason);
+    string? Reason = null);
 
 public sealed record SlotMaintenanceSessionResponse(
     Guid Id,
@@ -280,14 +280,16 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
         if (input.Id == Guid.Empty)
             return Results.Problem(statusCode: 400, detail: "Cần Id hợp lệ cho phiên bảo trì.");
 
-        if (string.IsNullOrWhiteSpace(input.Reason) || input.Reason.Trim().Length is < 5 or > 500)
-            return Results.Problem(statusCode: 400, detail: "Lý do bảo trì phải từ 5 đến 500 ký tự.");
-
         if (!Enum.TryParse<MaintenanceAction>(input.Action, true, out var action) || !Enum.IsDefined(action))
             return Results.Problem(statusCode: 400, detail: "Loại hành động bảo trì không hợp lệ. Chỉ chấp nhận LOAD, REMOVE hoặc REPLACE.");
 
+        var reasonTrim = input.Reason?.Trim() ?? "";
+        if (action == MaintenanceAction.Load && reasonTrim.Length == 0)
+            reasonTrim = "Nạp hoa vào ô tủ";
+        if (reasonTrim.Length is < 5 or > 500)
+            return Results.Problem(statusCode: 400, detail: "Lý do bảo trì phải từ 5 đến 500 ký tự.");
+
         var actionUpper = action.ToString().ToUpperInvariant();
-        var reasonTrim = input.Reason.Trim();
         var now = DateTimeOffset.UtcNow;
 
         await using var connection = await data.OpenConnectionAsync(ct);

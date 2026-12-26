@@ -6,7 +6,7 @@ using NpgsqlTypes;
 namespace FloraBot.Api.Modules.KioskOps;
 
 internal sealed record AssignInventoryTask(Guid Id, Guid AssigneeId, Guid KioskId, Guid SlotId,
-    string Action, Guid? ExpectedBouquetId, Guid? ProductId, string Instructions);
+    string Action, Guid? ExpectedBouquetId, Guid? ProductId, string? Instructions = null);
 internal sealed record StaffInventoryOperation(string Operation, string? Reason);
 internal sealed record StaffInventoryScope(Guid KioskId, Guid SlotId, string SlotCode, Guid SellerId,
     string Action, Guid? ExpectedBouquetId, Guid? ProductId, string Instructions, string Status,
@@ -32,11 +32,14 @@ internal static class StaffInventoryTasks
     private static async Task<IResult> AssignAsync(AssignInventoryTask input, HttpContext http, NpgsqlDataSource data, CancellationToken ct)
     {
         if (!TryIdentity(http, out var actorId, out var sellerId)) return Results.Forbid();
+        var instructions = input.Instructions?.Trim() ?? "";
+        if (input.Action == "LOAD" && instructions.Length == 0)
+            instructions = "Nạp mẫu hoa đã chọn vào ô tủ được giao.";
         if (input.Id == Guid.Empty || input.AssigneeId == Guid.Empty || input.KioskId == Guid.Empty || input.SlotId == Guid.Empty
             || input.Action is not ("LOAD" or "REMOVE" or "REPLACE")
             || (input.Action == "LOAD") != (input.ExpectedBouquetId is null)
             || (input.Action == "REMOVE") != (input.ProductId is null)
-            || input.Instructions?.Trim().Length is not (>= 10 and <= 500))
+            || instructions.Length is < 10 or > 500)
             return Results.BadRequest();
 
         await using var connection = await data.OpenConnectionAsync(ct);
@@ -69,7 +72,7 @@ internal static class StaffInventoryTasks
         command.Parameters.AddWithValue("actor", actorId);
         command.Parameters.AddWithValue("staff", input.AssigneeId);
         command.Parameters.AddWithValue("action", input.Action);
-        command.Parameters.AddWithValue("instructions", input.Instructions.Trim());
+        command.Parameters.AddWithValue("instructions", instructions);
         try
         {
             await command.ExecuteNonQueryAsync(ct);
