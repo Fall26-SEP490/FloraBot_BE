@@ -2,8 +2,11 @@ using System.Security.Claims;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using FloraBot.Api.Data;
+using FloraBot.Api.Data.Entities;
 using FloraBot.Api.Modules.Identity;
 using FloraBot.Api.Modules.Notify;
+using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -19,6 +22,48 @@ public sealed record RentalActionResponse(Guid Id)
 
 public static partial class KioskApplications
 {
+    private sealed record RentalQueueRow(Guid Id, string Status, DateTime CreatedAt,
+        bool IsRequest, string? ShopName, string? Phone, string? TypeName, string? Address, string? Reason);
+
+    private static async Task<(List<KioskApplication>, List<RentalRequestListItem>, bool)> ReadCombinedRentalQueue(
+        FloraDbContext db, string? status, int page, int limit, CancellationToken ct)
+    {
+        var filter = string.IsNullOrWhiteSpace(status) ? "" : status;
+        await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        var rows = await db.Database.SqlQuery<RentalQueueRow>($"""
+            SELECT q.id AS "Id", q.status AS "Status", q.created_at AS "CreatedAt",
+                   q.is_request AS "IsRequest", q.shop AS "ShopName", q.phone AS "Phone",
+                   q.type_name AS "TypeName", q.address AS "Address", q.reason AS "Reason"
+            FROM (
+                SELECT a.id, a.status, a.created_at, false AS is_request,
+                       NULL::text AS shop, NULL::text AS phone, NULL::text AS type_name,
+                       NULL::text AS address, NULL::text AS reason
+                FROM kiosk_ops.kiosk_applications a
+                WHERE {filter} = '' OR a.status = {filter}
+                UNION ALL
+                SELECT r.id, r.state, r.submitted, true, r.shop, r.phone,
+                       COALESCE(r.contract_acceptance->>'typeName', t.name), r.address, r.reason
+                FROM kiosk_ops.rental_requests r
+                JOIN kiosk_ops.rental_types t ON t.id = r.type_id
+                WHERE r.application_id IS NULL AND r.state IN ('WAITING', 'CANCELLED', 'REJECTED')
+                  AND ({filter} = '' OR r.state = {filter})
+            ) q
+            ORDER BY (q.status = 'WAITING') DESC, q.created_at DESC, q.id DESC
+            LIMIT {limit + 1} OFFSET {(page - 1L) * limit}
+            """).ToListAsync(ct);
+
+        var pageRows = rows.Take(limit).ToList();
+        var applicationIds = pageRows.Where(row => !row.IsRequest).Select(row => row.Id).ToArray();
+        var applications = await db.KioskApplications.AsNoTracking()
+            .Where(app => applicationIds.Contains(app.Id))
+            .ToDictionaryAsync(app => app.Id, ct);
+        var requests = pageRows.Where(row => row.IsRequest).Select(row => new RentalRequestListItem(
+            row.Id, row.Status, row.CreatedAt, row.ShopName, row.Phone!, row.TypeName!, row.Address!, row.Reason)).ToList();
+        await transaction.CommitAsync(ct);
+        return (pageRows.Where(row => !row.IsRequest).Select(row => applications[row.Id]).ToList(),
+            requests, rows.Count > limit);
+    }
+
     internal static void SetInitialRentalLayout(JsonObject request, int slots)
     {
         // The remaining slots are preorders, including any odd slot.

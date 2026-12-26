@@ -102,7 +102,11 @@ public sealed record KioskApplicationResponse(
     int? PricingVersion
 );
 
-public sealed record KioskApplicationPage(List<KioskApplicationResponse> Items, int Page, bool HasMore);
+public sealed record RentalRequestListItem(Guid Id, string Status, DateTime CreatedAt,
+    string? ShopName, string Phone, string TypeName, string Address, string? Reason);
+public sealed record KioskApplicationPage(List<KioskApplicationResponse> Items, int Page, bool HasMore,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    List<RentalRequestListItem>? RentalRequests = null);
 public sealed record KioskApplicationDetailResponse(KioskApplicationResponse Application, List<IncidentPhoto> EvidencePhotos);
 
 public sealed record TechnicianInstallationSummary(
@@ -597,6 +601,8 @@ public static partial class KioskApplications
             string? status,
             int? page,
             int? limit,
+            bool? includeRentalRequests,
+            HttpContext http,
             FloraDbContext db,
             NpgsqlDataSource data,
             IDataProtectionProvider protection,
@@ -606,15 +612,25 @@ public static partial class KioskApplications
             if (p < 1) p = 1;
             var l = Math.Clamp(limit.GetValueOrDefault(25), 1, 100);
 
-            var query = db.KioskApplications.AsNoTracking();
-            if (!string.IsNullOrWhiteSpace(status))
-                query = query.Where(x => x.Status == status);
-
-            query = query.OrderByDescending(x => x.CreatedAt);
-
-            var rows = await query.Skip((p - 1) * l).Take(l + 1).ToListAsync(ct);
-            var hasMore = rows.Count > l;
-            var paged = rows.Take(l).ToList();
+            List<KioskApplication> paged;
+            List<RentalRequestListItem>? rentalRequests = null;
+            bool hasMore;
+            if (includeRentalRequests == true)
+            {
+                if (!http.User.IsInRole("OPERATIONS_MANAGER")) return Results.Forbid();
+                var queue = await ReadCombinedRentalQueue(db, status, p, l, ct);
+                (paged, rentalRequests, hasMore) = queue;
+            }
+            else
+            {
+                var query = db.KioskApplications.AsNoTracking();
+                if (!string.IsNullOrWhiteSpace(status))
+                    query = query.Where(x => x.Status == status);
+                var rows = await query.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
+                    .Skip((p - 1) * l).Take(l + 1).ToListAsync(ct);
+                hasMore = rows.Count > l;
+                paged = rows.Take(l).ToList();
+            }
 
             var techIds = paged.Where(x => x.AssignedTechnicianId.HasValue).Select(x => x.AssignedTechnicianId!.Value).Distinct().ToArray();
             var techNames = await StaffIdentityRead.Users(data, techIds, ct);
@@ -630,8 +646,10 @@ public static partial class KioskApplications
                 protection
             )).ToList();
 
-            return Results.Ok(new KioskApplicationPage(items, p, hasMore));
-        }).RequireAuthorization("OperationsManagerOrAdmin").WithTags("KioskOnboarding").Produces<KioskApplicationPage>();
+            return Results.Ok(new KioskApplicationPage(items, p, hasMore, rentalRequests));
+        }).RequireAuthorization("OperationsManagerOrAdmin").WithTags("KioskOnboarding")
+          .WithDescription("Operations Managers can pass includeRentalRequests=true to page through installation applications and unlinked WAITING, CANCELLED or REJECTED rental requests together.")
+          .Produces<KioskApplicationPage>();
 
         // 7. Operations Manager: Get application detail
         app.MapGet("/api/operations/kiosk-applications/{id:guid}", async (
