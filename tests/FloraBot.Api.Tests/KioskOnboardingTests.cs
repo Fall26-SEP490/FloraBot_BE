@@ -89,6 +89,15 @@ public sealed class KioskOnboardingTests : IClassFixture<ApiFactory>
         return app;
     }
 
+    private static async Task<List<KioskApplicationResponse>> ReadApplicationsAsync(HttpResponseMessage response)
+    {
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.IsSuccessStatusCode, $"HTTP {(int)response.StatusCode}: {body}");
+        var applications = JsonSerializer.Deserialize<List<KioskApplicationResponse>>(body, JsonOptions);
+        Assert.NotNull(applications);
+        return applications;
+    }
+
     [Fact]
     public async Task PackageCatalog_ExposesActiveAnnualPackagesWithExactCapacities()
     {
@@ -197,8 +206,8 @@ public sealed class KioskOnboardingTests : IClassFixture<ApiFactory>
 
         // Fetch current application
         var currentResponse = await client.GetAsync("/api/member/kiosk-applications/current");
-        var current = await ReadApplicationAsync(currentResponse);
-        Assert.Equal(created.Id, current.Id);
+        var current = await ReadApplicationsAsync(currentResponse);
+        Assert.Contains(current, application => application.Id == created.Id);
     }
 
     [Fact]
@@ -737,7 +746,7 @@ public sealed class KioskOnboardingTests : IClassFixture<ApiFactory>
         {
             // Verify current customer endpoint returns original snapshot
             var curRes = await custClient.GetAsync("/api/member/kiosk-applications/current");
-            var curApp = await ReadApplicationAsync(curRes);
+            var curApp = Assert.Single(await ReadApplicationsAsync(curRes));
             Assert.Equal(expectedFee, curApp.AnnualFee);
             Assert.Equal(2, curApp.TotalSlots);
             Assert.Equal(originalVersion, curApp.PricingVersion);
