@@ -394,7 +394,7 @@ public static partial class KioskApplications
             return Results.Created($"/api/member/kiosk-applications/{createdId}", response);
         }).RequireAuthorization("Seller").WithTags("KioskOnboarding").Produces<KioskApplicationResponse>(201);
 
-        // 2. Customer: Get current application
+        // 2. Customer: Get all kiosk applications, newest first
         app.MapGet("/api/member/kiosk-applications/current", async (
             HttpContext http,
             FloraDbContext db,
@@ -404,16 +404,24 @@ public static partial class KioskApplications
         {
             http.Response.Headers.CacheControl = "no-store";
             var actor = Actor(http);
-            var appRow = await db.KioskApplications.AsNoTracking()
+            var applications = await db.KioskApplications.AsNoTracking()
                 .Where(x => x.CustomerId == actor)
                 .OrderByDescending(x => x.CreatedAt)
-                .FirstOrDefaultAsync(ct);
-            if (appRow is null) return Results.NotFound();
+                .ThenByDescending(x => x.Id)
+                .ToListAsync(ct);
 
-            var (techName, kioskCode) = await ResolveNames(data, appRow.AssignedTechnicianId, appRow.AssignedKioskId, ct);
-            var payStatus = appRow.PaymentId.HasValue ? await ResolvePaymentStatus(data, appRow.PaymentId.Value, ct) : null;
-            return Results.Ok(MapApplication(appRow, techName, kioskCode, payStatus, protection));
-        }).RequireAuthorization("Member").WithTags("KioskOnboarding").Produces<KioskApplicationResponse>();
+            var results = new List<KioskApplicationResponse>(applications.Count);
+            foreach (var application in applications)
+            {
+                var (techName, kioskCode) = await ResolveNames(data, application.AssignedTechnicianId, application.AssignedKioskId, ct);
+                var payStatus = application.PaymentId.HasValue
+                    ? await ResolvePaymentStatus(data, application.PaymentId.Value, ct)
+                    : null;
+                results.Add(MapApplication(application, techName, kioskCode, payStatus, protection));
+            }
+
+            return Results.Ok(results);
+        }).RequireAuthorization("Member").WithTags("KioskOnboarding").Produces<List<KioskApplicationResponse>>();
 
         // 3. Customer: Create payment link using immutable snapshot amount
         app.MapPost("/api/member/kiosk-applications/{id:guid}/payment-link", async (
