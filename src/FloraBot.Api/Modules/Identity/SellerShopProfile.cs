@@ -9,7 +9,7 @@ namespace FloraBot.Api.Modules.Identity;
 public sealed record SellerShopProfileResponse(Guid Id, string ShopName, string Phone,
     string? ContactEmail, string? Address, string Status);
 public sealed record UpdateSellerShopProfileRequest(string? ShopName, string? Phone,
-    string? ContactEmail);
+    string? ContactEmail, string? Address = null);
 
 public static class SellerShopProfile
 {
@@ -32,15 +32,17 @@ public static class SellerShopProfile
         {
             http.Response.Headers.CacheControl = "no-store";
             if (!Claims(http, out var actor, out var sellerId)) return Results.Forbid();
-            if (input.ShopName is null && input.Phone is null && input.ContactEmail is null)
+            if (input.ShopName is null && input.Phone is null && input.ContactEmail is null && input.Address is null)
                 return Results.Problem(statusCode: 400, detail: "Cần cung cấp thông tin cần sửa.");
             var name = input.ShopName?.Trim();
             var phone = input.Phone?.Trim();
             var email = input.ContactEmail?.Trim().ToLowerInvariant();
+            var address = input.Address?.Trim();
             if (name is not null && (name.Length is < 2 or > 120 || name.Any(char.IsControl)) ||
                 phone is not null && !Regex.IsMatch(phone, @"^0[35789][0-9]{8}$") ||
-                email is not null && !EmailSettings.IsAddress(email))
-                return Results.Problem(statusCode: 400, detail: "Tên shop, số điện thoại hoặc email không hợp lệ.");
+                email is not null && !EmailSettings.IsAddress(email) ||
+                address is not null && (address.Length > 300 || address.Any(char.IsControl)))
+                return Results.Problem(statusCode: 400, detail: "Tên shop, số điện thoại, email hoặc địa chỉ không hợp lệ.");
 
             await using var conn = await data.OpenConnectionAsync(ct);
             await using var tx = await conn.BeginTransactionAsync(ct);
@@ -61,6 +63,7 @@ public static class SellerShopProfile
             await using (var update = new NpgsqlCommand("""
                 UPDATE identity.sellers SET shop_name=COALESCE(@name,shop_name),
                   phone=COALESCE(@phone,phone),contact_email=COALESCE(@email,contact_email),
+                  address=CASE WHEN @address IS NULL THEN address ELSE NULLIF(@address,'') END,
                   updated_at=public.app_now() WHERE id=@seller
                 """, conn, tx))
             {
@@ -68,11 +71,12 @@ public static class SellerShopProfile
                 update.Parameters.Add("name", NpgsqlDbType.Text).Value = (object?)name ?? DBNull.Value;
                 update.Parameters.Add("phone", NpgsqlDbType.Text).Value = (object?)phone ?? DBNull.Value;
                 update.Parameters.Add("email", NpgsqlDbType.Text).Value = (object?)email ?? DBNull.Value;
+                update.Parameters.Add("address", NpgsqlDbType.Text).Value = (object?)address ?? DBNull.Value;
                 await update.ExecuteNonQueryAsync(ct);
             }
             await using (var audit = new NpgsqlCommand("""
                 SELECT flow.audit(@actor,'SELLER_SHOP_PROFILE_UPDATED','sellers',@seller,
-                  jsonb_build_object('name_changed',@name,'phone_changed',@phone,'email_changed',@email))
+                  jsonb_build_object('name_changed',@name,'phone_changed',@phone,'email_changed',@email,'address_changed',@address))
                 """, conn, tx))
             {
                 audit.Parameters.AddWithValue("actor", actor);
@@ -80,6 +84,7 @@ public static class SellerShopProfile
                 audit.Parameters.AddWithValue("name", name is not null);
                 audit.Parameters.AddWithValue("phone", phone is not null);
                 audit.Parameters.AddWithValue("email", email is not null);
+                audit.Parameters.AddWithValue("address", address is not null);
                 await audit.ExecuteNonQueryAsync(ct);
             }
             var result = await Read(conn, tx, sellerId, ct);
@@ -87,7 +92,7 @@ public static class SellerShopProfile
             return Results.Ok(result);
         }).RequireAuthorization("Seller").WithTags("Identity")
           .WithSummary("Seller cập nhật thông tin chung của shop, kể cả khi kỳ thuê đã hết hạn")
-          .WithDescription("Chỉ chủ shop có tài khoản ACTIVE và Seller ACTIVE hoặc PAST_DUE. Email liên hệ mới vẫn cần được xác minh. Đích hoàn tiền thuê kiosk được lưu riêng theo từng hồ sơ.")
+          .WithDescription("Chỉ chủ shop có tài khoản ACTIVE và Seller ACTIVE hoặc PAST_DUE. Email liên hệ mới vẫn cần được xác minh. Địa chỉ giới hạn 300 ký tự. Đích hoàn tiền thuê kiosk được lưu riêng theo từng hồ sơ.")
           .Produces<SellerShopProfileResponse>().ProducesProblem(400)
           .ProducesProblem(409);
     }
