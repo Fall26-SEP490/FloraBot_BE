@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using FloraBot.Api.Infrastructure;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -73,37 +74,43 @@ public static class SlotLayoutRequests
         }).RequireAuthorization("Merchant").WithTags("KioskOps").Produces(201).ProducesProblem(400).Produces(403).ProducesProblem(409);
 
         app.MapGet("/api/me/kiosks/{kioskId:guid}/layout-requests", async (
-            Guid kioskId, HttpContext http, NpgsqlDataSource data, CancellationToken ct) =>
+            Guid kioskId, int? page, int? pageSize, HttpContext http, NpgsqlDataSource data, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
             if (!Guid.TryParse(http.User.FindFirstValue("seller_id"), out var seller)) return Results.Forbid();
+            var paging = PageRequest.Create(page, pageSize);
             await using var command = data.CreateCommand("""
                 SELECT r.id,r.kiosk_id,r.seller_id,r.walk_in_slots,r.preorder_slots,r.reason,r.status,
                        r.created_at,r.reviewed_at,r.review_note
                 FROM kiosk_ops.slot_layout_requests r JOIN kiosk_ops.kiosks k ON k.id=r.kiosk_id
                 WHERE r.kiosk_id=@kiosk AND r.seller_id=@seller AND k.seller_id=@seller
-                ORDER BY r.created_at DESC LIMIT 100
+                ORDER BY r.created_at DESC,r.id DESC LIMIT @limit OFFSET @offset
                 """);
             command.Parameters.AddWithValue("kiosk", kioskId);
             command.Parameters.AddWithValue("seller", seller);
-            return Results.Ok(await Read(command, ct));
-        }).RequireAuthorization("Merchant").WithTags("KioskOps").Produces<List<SlotLayoutRequestView>>();
+            command.Parameters.AddWithValue("limit", paging.PageSize + 1);
+            command.Parameters.AddWithValue("offset", paging.Offset);
+            return Results.Ok(paging.CreateResponse(await Read(command, ct)));
+        }).RequireAuthorization("Merchant").WithTags("KioskOps").Produces<PagedListResponse<SlotLayoutRequestView>>();
 
         app.MapGet("/api/operations/kiosk-layout-requests", async (
-            string? status, HttpContext http, NpgsqlDataSource data, CancellationToken ct) =>
+            string? status, int? page, int? pageSize, HttpContext http, NpgsqlDataSource data, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
             if (status is not (null or "PENDING" or "APPROVED" or "REJECTED")) return Results.BadRequest();
+            var paging = PageRequest.Create(page, pageSize);
             await using var command = data.CreateCommand("""
                 SELECT id,kiosk_id,seller_id,walk_in_slots,preorder_slots,reason,status,
                        created_at,reviewed_at,review_note
                 FROM kiosk_ops.slot_layout_requests
                 WHERE (@status IS NULL OR status=@status) AND status<>'APPLYING'
-                ORDER BY created_at DESC LIMIT 100
+                ORDER BY created_at DESC,id DESC LIMIT @limit OFFSET @offset
                 """);
             command.Parameters.Add("status", NpgsqlDbType.Text).Value = (object?)status ?? DBNull.Value;
-            return Results.Ok(await Read(command, ct));
-        }).RequireAuthorization("OperationsManager").WithTags("KioskOps").Produces<List<SlotLayoutRequestView>>();
+            command.Parameters.AddWithValue("limit", paging.PageSize + 1);
+            command.Parameters.AddWithValue("offset", paging.Offset);
+            return Results.Ok(paging.CreateResponse(await Read(command, ct)));
+        }).RequireAuthorization("OperationsManager").WithTags("KioskOps").Produces<PagedListResponse<SlotLayoutRequestView>>();
 
         app.MapPost("/api/operations/kiosk-layout-requests/{requestId:guid}/review", async (
             Guid requestId, ReviewSlotLayout input, HttpContext http, NpgsqlDataSource data, CancellationToken ct) =>

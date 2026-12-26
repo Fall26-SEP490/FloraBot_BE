@@ -13,7 +13,7 @@ public sealed record AdminRefundResponse(Guid Id, Guid? OrderId, string? OrderCo
     string Status, string? Reason, DateTime CreatedAt, Guid? ApprovedBy, bool RequiresApproval,
     Guid? PaidBy, DateTime? PaidAt);
 public sealed record AdminRefundPage(List<AdminRefundResponse> Items, int Page, bool HasMore);
-public sealed record AdminRefundDetail(AdminRefundResponse Refund, string BankStatus, bool CanApprove, bool CanAccessBank, bool CanReviewSellerTransfer);
+public sealed record AdminRefundDetail(AdminRefundResponse Refund, string BankStatus, bool CanApprove, bool CanAccessBank);
 
 public static class AdminRefundsRead
 {
@@ -27,7 +27,10 @@ public static class AdminRefundsRead
             var number = page ?? 1;
             if (status is not ("PENDING" or "SUCCEEDED" or "FAILED" or "CANCELLED" or "EXPIRED") || number < 1 || number > 100000)
                 return Results.BadRequest();
-            var query = db.Payments.AsNoTracking().Where(x => x.Kind == "REFUND" && x.Status == status);
+            // Seller-direct refunds are owned and completed by the seller flow. Keep this
+            // manager queue for platform-funded and other manager-settled refunds only.
+            var query = db.Payments.FromSqlRaw("SELECT * FROM payment.payments WHERE NOT is_direct_receipt AND funding_provenance IS DISTINCT FROM 'SELLER_DIRECT'")
+                .AsNoTracking().Where(x => x.Kind == "REFUND" && x.Status == status);
             if (orderId.HasValue) query = query.Where(x => x.OrderId == orderId);
             query = status == "PENDING" ? query.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
                 : query.OrderByDescending(x => x.UpdatedAt).ThenByDescending(x => x.Id);
@@ -42,27 +45,19 @@ public static class AdminRefundsRead
         {
             http.Response.Headers.CacheControl = "no-store";
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
-            var row = await db.Payments.AsNoTracking().SingleOrDefaultAsync(x => x.Id == refundId && x.Kind == "REFUND", ct);
+            var row = await db.Payments.FromSqlRaw("SELECT * FROM payment.payments WHERE NOT is_direct_receipt AND funding_provenance IS DISTINCT FROM 'SELLER_DIRECT'")
+                .AsNoTracking().SingleOrDefaultAsync(x => x.Id == refundId && x.Kind == "REFUND", ct);
             if (row is null) return Results.NotFound();
             var orders = await RefundDestinations.OrdersAsync(db, row.OrderId.HasValue ? [row.OrderId.Value] : [], ct);
             var approvers = await AdminApprovers.ReadAsync(db, row.ApprovedBy.HasValue ? [row.ApprovedBy.Value] : [], ct);
             var mapped = Map(row, orders, approvers);
             var pending = row.Status == "PENDING";
             var destination = pending ? await RefundDestinations.ReadAsync(db, row.OrderId, protection, false, ct) : null;
-            var canAccess = pending && !mapped.RequiresApproval && row.ApprovedBy.ToString() != http.User.FindFirstValue("sub") && destination is not null;
-            var canReviewSellerTransfer = pending && !mapped.RequiresApproval &&
-                Guid.TryParse(http.User.FindFirstValue("sub"), out var reviewerId) &&
-                await db.Database.SqlQuery<int>($"""
-                    SELECT 1 AS "Value"
-                    FROM payment.seller_refund_transfers transfer
-                    JOIN payment.payments refund ON refund.id=transfer.refund_id
-                    WHERE refund.id={refundId} AND transfer.status='PENDING_REVIEW'
-                      AND transfer.submitted_by<>{reviewerId}
-                      AND (refund.funding_provenance='SELLER_DIRECT' OR refund.is_direct_receipt=true)
-                    """).AnyAsync(ct);
+            var canAccess = pending && row.ApprovedBy.HasValue && approvers.Contains(row.ApprovedBy.Value) &&
+                row.ApprovedBy.ToString() != http.User.FindFirstValue("sub") && destination is not null;
             await transaction.CommitAsync(ct);
             return Results.Ok(new AdminRefundDetail(mapped, pending ? destination is null ? "NEEDS_UPDATE" : "READY" : "NOT_APPLICABLE",
-                pending && mapped.RequiresApproval, canAccess, canReviewSellerTransfer));
+                pending && mapped.RequiresApproval, canAccess));
         }).RequireAuthorization("OperationsManager").Produces<AdminRefundDetail>();
 
         app.MapPost("/api/operations/refunds/{refundId:guid}/bank-details", async (Guid refundId, FloraDbContext db,
@@ -73,7 +68,7 @@ public static class AdminRefundsRead
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT flow.require_operations_manager({actor})", ct);
             // Match confirm_refund's payment-then-order lock order; never reveal a paid destination.
-            var row = await db.Payments.FromSqlInterpolated($"SELECT * FROM payment.payments WHERE id={refundId} AND kind='REFUND' FOR UPDATE")
+            var row = await db.Payments.FromSqlInterpolated($"SELECT * FROM payment.payments WHERE id={refundId} AND kind='REFUND' AND NOT is_direct_receipt AND funding_provenance IS DISTINCT FROM 'SELLER_DIRECT' FOR UPDATE")
                 .AsNoTracking().SingleOrDefaultAsync(ct);
             if (row is null) return Results.NotFound();
             if (row.Status != "PENDING") return Results.Conflict(new { detail = "Khoản hoàn không còn chờ chi." });

@@ -15,7 +15,7 @@ internal static class TechnicalRepairAccess
     public static void MapTechnicalRepairAccess(this WebApplication app)
     {
         app.MapGet("/api/me/technical-repairs", ListAsync).RequireAuthorization("Seller").WithTags("KioskOps")
-            .Produces<List<TechnicalRepairRow>>();
+            .Produces<PagedListResponse<TechnicalRepairRow>>();
         app.MapPost("/api/me/technical-repairs/{taskId:guid}/approve", ApproveAsync)
             .RequireAuthorization("Seller").WithTags("KioskOps").Produces<TechnicalRepairApproval>();
         app.MapPost("/api/staff/tasks/{taskId:guid}/repair-access", IssueAsync)
@@ -23,10 +23,11 @@ internal static class TechnicalRepairAccess
             .Produces<MaintenanceAccessIssued>();
     }
 
-    private static async Task<IResult> ListAsync(HttpContext http, NpgsqlDataSource data, CancellationToken ct)
+    private static async Task<IResult> ListAsync(int? page, int? pageSize, HttpContext http, NpgsqlDataSource data, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
         if (!Guid.TryParse(http.User.FindFirstValue("seller_id"), out var sellerId)) return Results.Forbid();
+        var paging = PageRequest.Create(page, pageSize);
         await using var query = data.CreateCommand("""
             SELECT t.id,k.name,s.slot_code,d.reason,
                 CASE WHEN g.revoked_at IS NULL AND g.technician_id=t.assignee_id AND g.expires_at>clock_timestamp() THEN g.expires_at END,
@@ -39,15 +40,17 @@ internal static class TechnicalRepairAccess
             LEFT JOIN kiosk_ops.technical_repair_access g ON g.task_id=t.id
             WHERE t.kind='INCIDENT' AND t.status IN ('ASSIGNED','IN_PROGRESS')
                 AND d.status='OPEN' AND s.status='FAULT'
-            ORDER BY t.created_at DESC LIMIT 50
+            ORDER BY t.created_at DESC,t.id DESC LIMIT @limit OFFSET @offset
             """);
         query.Parameters.AddWithValue("seller", sellerId);
+        query.Parameters.AddWithValue("limit", paging.PageSize + 1);
+        query.Parameters.AddWithValue("offset", paging.Offset);
         await using var reader = await query.ExecuteReaderAsync(ct);
         var result = new List<TechnicalRepairRow>();
         while (await reader.ReadAsync(ct))
             result.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
                 reader.IsDBNull(4) ? null : new DateTimeOffset(reader.GetDateTime(4)), reader.GetGuid(5), reader.GetGuid(6)));
-        return Results.Ok(result);
+        return Results.Ok(paging.CreateResponse(result));
     }
 
     private static async Task<IResult> ApproveAsync(Guid taskId, HttpContext http, NpgsqlDataSource data, CancellationToken ct)

@@ -3,6 +3,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using DotNetCore.CAP;
+using FloraBot.Api.Infrastructure;
 using Microsoft.AspNetCore.Mvc;
 using Npgsql;
 using NpgsqlTypes;
@@ -703,9 +704,10 @@ public static class SellerPaymentChannels
 
         // 5. Admin GET all channels (Active admin check)
         app.MapGet("/api/admin/payment-channels",
-            async (HttpContext http, NpgsqlDataSource source, CancellationToken ct) =>
+            async (int? page, int? pageSize, HttpContext http, NpgsqlDataSource source, CancellationToken ct) =>
             {
                 http.Response.Headers.CacheControl = "no-store";
+                var paging = PageRequest.Create(page, pageSize);
                 await using var connection = await source.OpenConnectionAsync(ct);
 
                 var (actorOk, actorError, _) = await CheckActiveActorAsync(
@@ -717,7 +719,10 @@ public static class SellerPaymentChannels
                     SELECT seller_id, shop_name, version, state, expected_bank_bin,
                            expected_bank_account, expected_bank_name, verified_at, updated_at
                     FROM payment.v2_cp_list_admin_channels()
+                    ORDER BY shop_name,seller_id LIMIT @limit OFFSET @offset
                     """;
+                cmd.Parameters.AddWithValue("limit", paging.PageSize + 1);
+                cmd.Parameters.AddWithValue("offset", paging.Offset);
 
                 var results = new List<AdminPaymentChannelItemResponse>();
                 await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -736,7 +741,7 @@ public static class SellerPaymentChannels
                     ));
                 }
 
-                return Results.Ok(results);
-            }).RequireAuthorization("Admin").WithTags("Payment").Produces<List<AdminPaymentChannelItemResponse>>();
+                return Results.Ok(paging.CreateResponse(results));
+            }).RequireAuthorization("Admin").WithTags("Payment").Produces<PagedListResponse<AdminPaymentChannelItemResponse>>();
     }
 }

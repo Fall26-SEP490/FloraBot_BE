@@ -83,5 +83,55 @@ public static class SellerSlotBouquets
         .Produces<RemoveSlotBouquetResponse>()
         .ProducesProblem(400).ProducesProblem(409)
         .Produces(401).Produces(403).Produces(404);
+
+        app.MapDelete("/api/me/bouquets/{bouquetId:guid}/hard-delete", async (
+            Guid bouquetId, HttpContext http, NpgsqlDataSource data, CancellationToken ct) =>
+        {
+            if (!Guid.TryParse(http.User.FindFirstValue("sub"), out var actor))
+                return Results.Unauthorized();
+
+            await using var connection = await data.OpenConnectionAsync(ct);
+            await using var transaction = await connection.BeginTransactionAsync(ct);
+            try
+            {
+                await using var command = new NpgsqlCommand(
+                    "SELECT flow.hard_delete_unlinked_seller_bouquet(@bouquet,@actor)", connection, transaction);
+                command.Parameters.AddWithValue("bouquet", bouquetId);
+                command.Parameters.AddWithValue("actor", actor);
+                var deleted = (bool)(await command.ExecuteScalarAsync(ct))!;
+                if (!deleted) return Results.NotFound();
+                await transaction.CommitAsync(ct);
+                http.Response.Headers.CacheControl = "no-store";
+                return Results.NoContent();
+            }
+            catch (PostgresException ex) when (ex.SqlState == "P0001")
+            {
+                return Results.Problem(statusCode: 409, title: "Không thể xóa bó hoa",
+                    detail: ex.MessageText switch
+                    {
+                        "BOUQUET_HARD_DELETE_ALREADY_USED" => "Bó hoa đã được đưa vào bán hoặc có hoạt động kho. Chỉ xóa được bó hoa chưa gắn với slot, đơn hàng hay lịch sử.",
+                        _ => ex.MessageText
+                    });
+            }
+            catch (PostgresException ex) when (ex.SqlState == "42501")
+            {
+                return Results.Problem(statusCode: 403, title: "Không có quyền xóa bó hoa",
+                    detail: "Chỉ Seller đang hoạt động sở hữu bó hoa mới được xóa.");
+            }
+            catch (PostgresException ex) when (ex.SqlState == "P0002")
+            {
+                return Results.NotFound();
+            }
+            catch (PostgresException ex) when (ex.SqlState == "23503")
+            {
+                return Results.Problem(statusCode: 409,
+                    detail: "Bó hoa đang được dữ liệu nghiệp vụ khác tham chiếu nên chưa thể xóa cứng.");
+            }
+        })
+        .RequireAuthorization("Seller")
+        .WithTags("KioskOps")
+        .WithSummary("Xóa cứng bó hoa chưa gắn vào kiosk hoặc hoạt động bán")
+        .WithDescription("Chỉ Seller sở hữu bó hoa được xóa. Chỉ bó hoa ở trạng thái STOCKED nhưng chưa gắn vào slot, đơn hàng, lịch sử kho, kiểm kê hoặc quy trình nhân viên mới được xóa. Bó hoa đã nạp vào tủ phải dùng luồng thu hồi; dữ liệu đã bán/đã xử lý không thể xóa qua API này.")
+        .Produces(204).ProducesProblem(403).ProducesProblem(404).ProducesProblem(409);
     }
 }

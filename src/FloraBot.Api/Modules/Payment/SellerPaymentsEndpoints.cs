@@ -2,6 +2,7 @@ using System.Data;
 using System.Security.Claims;
 using System.Text.Json;
 using DotNetCore.CAP;
+using FloraBot.Api.Infrastructure;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -73,7 +74,10 @@ public sealed record SellerSalesReportResponse(
     int PaidOrders,
     int UnclaimedOrders,
     long PendingAmount,
-    List<KioskSalesSummary> ByKiosk
+    List<KioskSalesSummary> ByKiosk,
+    int ByKioskPage = 1,
+    int ByKioskPageSize = 25,
+    bool ByKioskHasMore = false
 );
 
 public static class SellerPaymentsEndpoints
@@ -472,7 +476,7 @@ public static class SellerPaymentsEndpoints
         // 4. GET /api/sellers/{sellerId}/reports/sales (gross actual paid / refund / GMV named, no commission)
         app.MapGet("/api/sellers/{sellerId:guid}/reports/sales",
             async (Guid sellerId, HttpContext http, NpgsqlDataSource source,
-                   DateTime? from, DateTime? to, Guid? kioskId, string? month, CancellationToken ct) =>
+                   DateTime? from, DateTime? to, Guid? kioskId, string? month, int? page, int? pageSize, CancellationToken ct) =>
             {
                 if (month is not null)
                 {
@@ -492,6 +496,7 @@ public static class SellerPaymentsEndpoints
                 if (!actorOk) return actorError!;
 
                 await using var snapshot = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+                var paging = PageRequest.Create(page, pageSize);
                 await using var summaryCmd = connection.CreateCommand();
                 summaryCmd.Transaction = snapshot;
                 summaryCmd.CommandText = """
@@ -524,11 +529,14 @@ public static class SellerPaymentsEndpoints
                 kioskCmd.CommandText = """
                     SELECT id, code, name, gross_paid, order_count
                     FROM payment.v2_sp_get_sales_by_kiosk(@sellerId, @from, @to, @kioskId)
+                    ORDER BY code,id LIMIT @limit OFFSET @offset
                     """;
                 kioskCmd.Parameters.AddWithValue("sellerId", sellerId);
                 kioskCmd.Parameters.Add("from", NpgsqlDbType.TimestampTz).Value = (object?)from ?? DBNull.Value;
                 kioskCmd.Parameters.Add("to", NpgsqlDbType.TimestampTz).Value = (object?)to ?? DBNull.Value;
                 kioskCmd.Parameters.Add("kioskId", NpgsqlDbType.Uuid).Value = (object?)kioskId ?? DBNull.Value;
+                kioskCmd.Parameters.AddWithValue("limit", paging.PageSize + 1);
+                kioskCmd.Parameters.AddWithValue("offset", paging.Offset);
 
                 var byKiosk = new List<KioskSalesSummary>();
                 await using var kReader = await kioskCmd.ExecuteReaderAsync(ct);
@@ -543,9 +551,11 @@ public static class SellerPaymentsEndpoints
                     ));
                 }
 
+                var hasMore = byKiosk.Count > paging.PageSize;
+                byKiosk = byKiosk.Take(paging.PageSize).ToList();
                 var report = new SellerSalesReportResponse(
                     sellerId, from, to, grossPaid, totalRefunded, netReceipts,
-                    paidOrders, unclaimed, pendingAmt, byKiosk);
+                    paidOrders, unclaimed, pendingAmt, byKiosk, paging.Page, paging.PageSize, hasMore);
 
                 return Results.Ok(report);
             }).RequireAuthorization("Merchant", "SameSeller").WithTags("Payment").Produces<SellerSalesReportResponse>();

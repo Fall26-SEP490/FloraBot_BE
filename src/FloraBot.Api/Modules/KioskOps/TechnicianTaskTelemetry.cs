@@ -1,5 +1,6 @@
 using System.Data;
 using System.Security.Claims;
+using FloraBot.Api.Infrastructure;
 using FloraBot.Api.Modules.Ordering;
 using Npgsql;
 using NpgsqlTypes;
@@ -35,27 +36,30 @@ public static class TechnicianTaskTelemetryEndpoints
             .RequireAuthorization("Technician").WithTags("KioskOps").Produces<TechnicianTaskTelemetry>()
             .WithSummary("Latest hardware signals for the technician's assigned work");
         var health = app.MapGroup("/api/staff/kiosk-health").RequireAuthorization("Technician").WithTags("KioskOps");
-        health.MapGet("", ListKiosks).Produces<List<TechnicianKioskHealthSummary>>()
+        health.MapGet("", ListKiosks).Produces<PagedListResponse<TechnicianKioskHealthSummary>>()
             .WithSummary("Kiosks assigned to the technician for installation or repair");
         health.MapGet("/{kioskId:guid}", ReadKiosk).Produces<TechnicianTaskTelemetry>()
             .WithSummary("Latest hardware signals from all compartments of an assigned kiosk");
     }
 
-    private static async Task<IResult> ListKiosks(NpgsqlDataSource data, HttpContext http, CancellationToken ct)
+    private static async Task<IResult> ListKiosks(int? page, int? pageSize, NpgsqlDataSource data, HttpContext http, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
         if (!Guid.TryParse(http.User.FindFirstValue("sub"), out var actor)) return Results.Forbid();
+        var paging = PageRequest.Create(page, pageSize);
         await using var command = data.CreateCommand($"""
             SELECT k.id,k.code,k.name,k.status FROM kiosk_ops.kiosks k
             WHERE {AssignedKiosk}
-            ORDER BY k.code,k.id
+            ORDER BY k.code,k.id LIMIT @limit OFFSET @offset
             """);
         command.Parameters.AddWithValue("actor", actor);
+        command.Parameters.AddWithValue("limit", paging.PageSize + 1);
+        command.Parameters.AddWithValue("offset", paging.Offset);
         var kiosks = new List<TechnicianKioskHealthSummary>();
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
             kiosks.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)));
-        return Results.Ok(kiosks);
+        return Results.Ok(paging.CreateResponse(kiosks));
     }
 
     private static async Task<IResult> ReadKiosk(Guid kioskId, NpgsqlDataSource data, HttpContext http, CancellationToken ct)

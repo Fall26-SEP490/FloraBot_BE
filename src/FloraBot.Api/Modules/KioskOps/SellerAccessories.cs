@@ -1,4 +1,5 @@
 using FloraBot.Api.Data;
+using FloraBot.Api.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Claims;
 using Npgsql;
@@ -18,17 +19,20 @@ public static class SellerAccessories
 {
     public static void MapSellerAccessories(this WebApplication app)
     {
-        app.MapGet("/api/sellers/{sellerId:guid}/accessories", async (Guid sellerId, string? scope, FloraDbContext db, HttpContext http, CancellationToken ct) =>
+        app.MapGet("/api/sellers/{sellerId:guid}/accessories", async (Guid sellerId, string? scope, int? page, int? pageSize, FloraDbContext db, HttpContext http, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
             if (scope is not (null or "SHOP" or "KIOSK" or "ALL")) return Results.BadRequest();
-            return Results.Ok(await db.Accessories.AsNoTracking().Where(x => x.SellerId == sellerId)
+            var paging = PageRequest.Create(page, pageSize);
+            var rows = await db.Accessories.AsNoTracking().Where(x => x.SellerId == sellerId)
                 .Where(x => scope == null || scope == "ALL" || (scope == "SHOP" ? x.KioskId == null : x.KioskId != null))
                 .OrderBy(x => x.Name).ThenBy(x => x.Id)
+                .Skip(paging.Offset).Take(paging.PageSize + 1)
                 .Select(x => new SellerAccessoryResponse(x.Id, x.Name, x.Price, x.StockQuantity, x.Status,
                     x.KioskId, x.Kiosk == null ? null : x.Kiosk.Code, x.Kiosk == null ? null : x.Kiosk.Name,
-                    x.Kiosk == null ? null : x.Kiosk.Address, x.Kiosk == null ? null : x.Kiosk.Status)).ToListAsync(ct));
-        }).RequireAuthorization("Merchant", "SameSeller").WithTags("KioskOps").Produces<List<SellerAccessoryResponse>>()
+                    x.Kiosk == null ? null : x.Kiosk.Address, x.Kiosk == null ? null : x.Kiosk.Status)).ToListAsync(ct);
+            return Results.Ok(paging.CreateResponse(rows));
+        }).RequireAuthorization("Merchant", "SameSeller").WithTags("KioskOps").Produces<PagedListResponse<SellerAccessoryResponse>>()
           .WithDescription("Use scope=SHOP for Seller's shared preorder accessory inventory. KIOSK and ALL retain access to existing physical kiosk inventory; omitted scope returns ALL for compatibility.");
 
         app.MapGet("/api/sellers/{sellerId:guid}/accessories/{id:guid}", async (

@@ -11,6 +11,7 @@ public static class WebCatalog
         app.MapGet("/api/shop/catalog", async (int? page, string? search, bool? availablePreorderOnly, NpgsqlDataSource source, HttpContext http, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
+            const int pageSize = 100;
             var number = page ?? 1; if (number is < 1 or > 100000 || search?.Length > 100) return Results.BadRequest();
             await using var command = source.CreateCommand("""
                 WITH available_kiosks AS MATERIALIZED (
@@ -35,14 +36,16 @@ public static class WebCatalog
                 LEFT JOIN catalog.flower_products fp ON fp.id = v.product_id AND fp.seller_id = v.seller_id
                 WHERE (v.name ILIKE @search OR v.shop_name ILIKE @search OR v.kiosk_name ILIKE @search)
                   AND (NOT @available_preorder_only OR (fp.quantity > 0 AND a.is_available))
-                ORDER BY v.name, v.product_id, a.is_available DESC, v.kiosk_id LIMIT 26 OFFSET @offset
+                  ORDER BY v.name, v.product_id, a.is_available DESC, v.kiosk_id LIMIT @limit OFFSET @offset
                 """);
             command.Parameters.AddWithValue("available_preorder_only", availablePreorderOnly == true);
-            command.Parameters.AddWithValue("search", "%" + (search?.Trim() ?? "") + "%"); command.Parameters.AddWithValue("offset", (number - 1) * 25);
+            command.Parameters.AddWithValue("search", "%" + (search?.Trim() ?? "") + "%");
+            command.Parameters.AddWithValue("limit", pageSize + 1);
+            command.Parameters.AddWithValue("offset", (number - 1) * pageSize);
             await using var reader = await command.ExecuteReaderAsync(ct); var items = new List<WebCatalogItem>();
             while (await reader.ReadAsync(ct)) items.Add(new(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4), reader.GetInt64(5), reader.GetGuid(6), reader.GetString(7), reader.GetString(8), reader.IsDBNull(9) ? null : reader.GetString(9), reader.IsDBNull(10) ? null : reader.GetString(10), reader.GetFieldValue<Guid[]>(11), reader.GetBoolean(12), reader.GetFieldValue<string[]>(13), reader.GetBoolean(14)));
-            return Results.Ok(new WebCatalogPage(items.Take(25).ToList(), number, items.Count > 25));
+            return Results.Ok(new WebCatalogPage(items.Take(pageSize).ToList(), number, items.Count > pageSize));
         }).AllowAnonymous().Produces<WebCatalogPage>()
-          .WithDescription("preorderAvailable cho biết mẫu còn hàng tại shop. availablePreorderOnly lọc thêm theo sức chứa của kiosk.");
+          .WithDescription("Mỗi trang trả tối đa 100 dòng; preorderAvailable cho biết mẫu còn hàng tại shop. availablePreorderOnly lọc thêm theo sức chứa của kiosk.");
     }
 }

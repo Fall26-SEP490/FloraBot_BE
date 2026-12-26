@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using FloraBot.Api.Data;
 using FloraBot.Api.Data.Entities;
+using FloraBot.Api.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -77,15 +78,17 @@ public static partial class AccountHierarchyEndpoints
             return Results.Created($"/api/admin/managers/{manager.Id}", ToDirectoryItem(manager));
         }).RequireAuthorization("Admin").RequireRateLimiting("auth").WithTags("Identity").Produces<AccountDirectoryItem>(201);
 
-        app.MapGet("/api/admin/managers", async (FloraDbContext db, CancellationToken ct) =>
+        app.MapGet("/api/admin/managers", async (int? page, int? pageSize, FloraDbContext db, CancellationToken ct) =>
         {
+            var paging = PageRequest.Create(page, pageSize);
             var managers = await db.Users.AsNoTracking()
                 .Where(x => x.Role == "OPERATIONS_MANAGER")
-                .OrderByDescending(x => x.CreatedAt)
+                .OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
+                .Skip(paging.Offset).Take(paging.PageSize + 1)
                 .Select(x => new AccountDirectoryItem(x.Id, x.Email ?? "", x.FullName, x.Phone, x.Status, x.Role, x.CreatedAt))
                 .ToListAsync(ct);
-            return Results.Ok(managers);
-        }).RequireAuthorization("Admin").WithTags("Identity").Produces<List<AccountDirectoryItem>>();
+            return Results.Ok(paging.CreateResponse(managers));
+        }).RequireAuthorization("Admin").WithTags("Identity").Produces<PagedListResponse<AccountDirectoryItem>>();
 
         app.MapPatch("/api/admin/managers/{id:guid}/status", async (Guid id, UpdateAccountStatusRequest request, FloraDbContext db, NpgsqlDataSource data, HttpContext http, CancellationToken ct) =>
         {
@@ -263,15 +266,17 @@ public static partial class AccountHierarchyEndpoints
             return Results.Created($"/api/operations/technicians/{tech.Id}", ToDirectoryItem(tech));
         }).RequireAuthorization("OperationsManager").RequireRateLimiting("auth").WithTags("Identity").Produces<AccountDirectoryItem>(201);
 
-        app.MapGet("/api/operations/technicians", async (FloraDbContext db, CancellationToken ct) =>
+        app.MapGet("/api/operations/technicians", async (int? page, int? pageSize, FloraDbContext db, CancellationToken ct) =>
         {
+            var paging = PageRequest.Create(page, pageSize);
             var technicians = await db.Users.AsNoTracking()
                 .Where(x => x.Role == "TECHNICIAN")
-                .OrderByDescending(x => x.CreatedAt)
+                .OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
+                .Skip(paging.Offset).Take(paging.PageSize + 1)
                 .Select(x => new AccountDirectoryItem(x.Id, x.Email ?? "", x.FullName, x.Phone, x.Status, x.Role, x.CreatedAt))
                 .ToListAsync(ct);
-            return Results.Ok(technicians);
-        }).RequireAuthorization("OperationsManager").WithTags("Identity").Produces<List<AccountDirectoryItem>>();
+            return Results.Ok(paging.CreateResponse(technicians));
+        }).RequireAuthorization("OperationsManager").WithTags("Identity").Produces<PagedListResponse<AccountDirectoryItem>>();
 
         app.MapPatch("/api/operations/technicians/{id:guid}/status", async (Guid id, UpdateAccountStatusRequest request, FloraDbContext db, NpgsqlDataSource data, HttpContext http, CancellationToken ct) =>
         {
@@ -453,16 +458,18 @@ public static partial class AccountHierarchyEndpoints
             return Results.Created($"/api/sellers/{sellerId}/staff/{staff.Id}", ToDirectoryItem(staff));
         }).RequireAuthorization("Seller", "SameSeller").RequireRateLimiting("auth").WithTags("Identity").Produces<AccountDirectoryItem>(201);
 
-        app.MapGet("/api/sellers/{sellerId:guid}/staff/accounts", async (Guid sellerId, FloraDbContext db, HttpContext http, CancellationToken ct) =>
+        app.MapGet("/api/sellers/{sellerId:guid}/staff/accounts", async (Guid sellerId, int? page, int? pageSize, FloraDbContext db, HttpContext http, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
+            var paging = PageRequest.Create(page, pageSize);
             var staff = await db.Users.AsNoTracking()
                 .Where(x => x.Role == "SELLER_STAFF" && x.SellerId == sellerId)
-                .OrderByDescending(x => x.CreatedAt)
+                .OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
+                .Skip(paging.Offset).Take(paging.PageSize + 1)
                 .Select(x => new AccountDirectoryItem(x.Id, x.Email ?? "", x.FullName, x.Phone, x.Status, x.Role, x.CreatedAt))
                 .ToListAsync(ct);
-            return Results.Ok(staff);
-        }).RequireAuthorization("Seller", "SameSeller").WithTags("Identity").Produces<List<AccountDirectoryItem>>();
+            return Results.Ok(paging.CreateResponse(staff));
+        }).RequireAuthorization("Seller", "SameSeller").WithTags("Identity").Produces<PagedListResponse<AccountDirectoryItem>>();
 
         app.MapPatch("/api/sellers/{sellerId:guid}/staff/{staffId:guid}/status", async (Guid sellerId, Guid staffId, UpdateAccountStatusRequest request, FloraDbContext db, NpgsqlDataSource data, HttpContext http, CancellationToken ct) =>
         {
@@ -783,26 +790,28 @@ public static partial class AccountHierarchyEndpoints
         // ==========================================
         // 5. OPERATIONS MANAGER MANAGING SELLER ACCOUNTS
         // ==========================================
-        app.MapGet("/api/operations/sellers/{sellerId:guid}/accounts", async (Guid sellerId, FloraDbContext db, HttpContext http, CancellationToken ct) =>
+        app.MapGet("/api/operations/sellers/{sellerId:guid}/accounts", async (Guid sellerId, int? page, int? pageSize, FloraDbContext db, HttpContext http, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
             var sellerExists = await db.Sellers.AsNoTracking().AnyAsync(x => x.Id == sellerId, ct);
             if (!sellerExists)
                 return Results.Problem(statusCode: StatusCodes.Status404NotFound, detail: "Shop không tồn tại.");
 
+            var paging = PageRequest.Create(page, pageSize);
             var accounts = await db.Users.AsNoTracking()
                 .Include(u => u.Profile)
                 .Where(x => x.Role == "SELLER" && x.SellerId == sellerId)
-                .OrderByDescending(x => x.CreatedAt)
+                .OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
+                .Skip(paging.Offset).Take(paging.PageSize + 1)
                 .Select(x => ToSellerAccountResponse(x, sellerId))
                 .ToListAsync(ct);
 
-            return Results.Ok(accounts);
+            return Results.Ok(paging.CreateResponse(accounts));
         })
         .RequireAuthorization("OperationsManager")
         .WithTags("Identity")
         .WithSummary("Xem danh sách tài khoản chủ shop (SELLER) thuộc shop được chỉ định")
-        .Produces<List<SellerAccountResponse>>()
+        .Produces<PagedListResponse<SellerAccountResponse>>()
         .ProducesProblem(StatusCodes.Status401Unauthorized)
         .ProducesProblem(StatusCodes.Status403Forbidden)
         .ProducesProblem(StatusCodes.Status404NotFound);

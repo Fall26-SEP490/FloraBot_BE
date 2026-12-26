@@ -14,7 +14,9 @@ public sealed record StaffPreorderCandidate(Guid RequestId, Guid OrderId, string
     string ProductName, long Amount, DateTimeOffset PickupAt, DateTimeOffset PickupBefore,
     List<QuotedPreorderAccessory> Accessories);
 public sealed record StaffPreorderSlot(Guid Id, string SlotCode, string? Zone);
-public sealed record StaffPreorderOptions(List<StaffPreorderCandidate> Preorders, List<StaffPreorderSlot> Slots);
+public sealed record StaffPreorderOptions(List<StaffPreorderCandidate> Preorders, List<StaffPreorderSlot> Slots,
+    int PreordersPage = 1, int PreordersPageSize = 25, bool PreordersHasMore = false,
+    int SlotsPage = 1, int SlotsPageSize = 25, bool SlotsHasMore = false);
 public sealed record AssignStaffPreorderInput(Guid Id, Guid AssigneeId, Guid SlotId, string Instructions);
 public sealed record StaffPreorderFulfillInput(Guid SlotId, string? QrCode = null, Guid? LoadingAccessId = null);
 public sealed record StaffPreorderFulfillResult(Guid RequestId, Guid BouquetId);
@@ -121,7 +123,7 @@ public static class StaffPreorders
         }
     }
 
-    private static async Task<IResult> Read(Guid taskId, NpgsqlDataSource data, HttpContext http, CancellationToken ct)
+    private static async Task<IResult> Read(Guid taskId, int? page, int? pageSize, NpgsqlDataSource data, HttpContext http, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
         var actor = Actor(http);
@@ -152,6 +154,9 @@ public static class StaffPreorders
 
         var slots = new List<StaffPreorderSlot>();
         var preorders = new List<StaffPreorderCandidate>();
+        var paging = PageRequest.Create(page, pageSize);
+        var hasMore = false;
+        var slotsHasMore = false;
         if (status == "IN_PROGRESS")
         {
             await using (var command = data.CreateCommand("""
@@ -166,15 +171,19 @@ public static class StaffPreorders
                       SELECT 1 FROM kiosk_ops.staff_preorder_tasks scope
                       WHERE scope.task_id=@task AND scope.slot_id<>s.id
                   )
-                ORDER BY s.slot_code,s.id
+                ORDER BY s.slot_code,s.id LIMIT @limit OFFSET @offset
                 """))
             {
                 command.Parameters.AddWithValue("kiosk", kioskId);
                 command.Parameters.AddWithValue("seller", sellerId);
                 command.Parameters.AddWithValue("task", taskId);
+                command.Parameters.AddWithValue("limit", paging.PageSize + 1);
+                command.Parameters.AddWithValue("offset", paging.Offset);
                 await using var reader = await command.ExecuteReaderAsync(ct);
                 while (await reader.ReadAsync(ct))
                     slots.Add(new(reader.GetGuid(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
+                slotsHasMore = slots.Count > paging.PageSize;
+                slots = slots.Take(paging.PageSize).ToList();
             }
 
             await using (var command = data.CreateCommand("""
@@ -194,12 +203,14 @@ public static class StaffPreorders
                       SELECT 1 FROM kiosk_ops.staff_preorder_tasks scope
                       WHERE scope.task_id=@task AND scope.request_id<>r.id
                   )
-                ORDER BY r.pickup_at,r.id
+                ORDER BY r.pickup_at,r.id LIMIT @limit OFFSET @offset
                 """))
             {
                 command.Parameters.AddWithValue("seller", sellerId);
                 command.Parameters.AddWithValue("task", taskId);
                 command.Parameters.AddWithValue("kiosk", kioskId);
+                command.Parameters.AddWithValue("limit", paging.PageSize + 1);
+                command.Parameters.AddWithValue("offset", paging.Offset);
                 await using var reader = await command.ExecuteReaderAsync(ct);
                 while (await reader.ReadAsync(ct))
                     preorders.Add(new(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetGuid(3),
@@ -207,10 +218,13 @@ public static class StaffPreorders
                         reader.GetFieldValue<DateTimeOffset>(7),
                         JsonSerializer.Deserialize<List<QuotedPreorderAccessory>>(reader.GetString(8),
                             new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? []));
+                hasMore = preorders.Count > paging.PageSize;
+                preorders = preorders.Take(paging.PageSize).ToList();
             }
         }
 
-        return Results.Ok(new StaffPreorderOptions(preorders, slots));
+        return Results.Ok(new StaffPreorderOptions(preorders, slots, paging.Page, paging.PageSize, hasMore,
+            paging.Page, paging.PageSize, slotsHasMore));
     }
 
     private static Guid Actor(HttpContext http) => Guid.Parse(http.User.FindFirstValue("sub")!);

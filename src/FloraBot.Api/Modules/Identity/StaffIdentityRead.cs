@@ -1,4 +1,5 @@
 using FloraBot.Api.Data;
+using FloraBot.Api.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -8,21 +9,24 @@ public sealed record StaffDirectoryItem(Guid Id, string Name);
 
 public static class StaffIdentityRead
 {
-    public static Task<List<StaffDirectoryItem>> ActiveStaff(FloraDbContext db, CancellationToken ct) =>
+    public static Task<List<StaffDirectoryItem>> ActiveStaff(FloraDbContext db, PageRequest paging, CancellationToken ct) =>
         db.Users.AsNoTracking().Where(x => (x.Role == "TECHNICIAN" || x.Role == "SELLER_STAFF") && x.Status == "ACTIVE")
-            .OrderBy(x => x.FullName).ThenBy(x => x.Id).Select(x => new StaffDirectoryItem(x.Id, x.FullName)).ToListAsync(ct);
+            .OrderBy(x => x.FullName).ThenBy(x => x.Id).Skip(paging.Offset).Take(paging.PageSize + 1)
+            .Select(x => new StaffDirectoryItem(x.Id, x.FullName)).ToListAsync(ct);
 
-    public static Task<List<StaffDirectoryItem>> ActiveTechnicians(FloraDbContext db, CancellationToken ct) =>
+    public static Task<List<StaffDirectoryItem>> ActiveTechnicians(FloraDbContext db, PageRequest paging, CancellationToken ct) =>
         db.Users.AsNoTracking().Where(x => x.Role == "TECHNICIAN" && x.Status == "ACTIVE")
-            .OrderBy(x => x.FullName).ThenBy(x => x.Id).Select(x => new StaffDirectoryItem(x.Id, x.FullName)).ToListAsync(ct);
+            .OrderBy(x => x.FullName).ThenBy(x => x.Id).Skip(paging.Offset).Take(paging.PageSize + 1)
+            .Select(x => new StaffDirectoryItem(x.Id, x.FullName)).ToListAsync(ct);
 
     public static Task<StaffDirectoryItem?> FindActiveTechnicianAsync(FloraDbContext db, Guid technicianId, CancellationToken ct) =>
         db.Users.AsNoTracking().Where(x => x.Id == technicianId && x.Role == "TECHNICIAN" && x.Status == "ACTIVE")
             .Select(x => new StaffDirectoryItem(x.Id, x.FullName)).SingleOrDefaultAsync(ct);
 
-    public static Task<List<StaffDirectoryItem>> ActiveSellerStaff(FloraDbContext db, Guid sellerId, CancellationToken ct) =>
+    public static Task<List<StaffDirectoryItem>> ActiveSellerStaff(FloraDbContext db, Guid sellerId, PageRequest paging, CancellationToken ct) =>
         db.Users.AsNoTracking().Where(x => x.Role == "SELLER_STAFF" && x.Status == "ACTIVE" && x.SellerId == sellerId)
-            .OrderBy(x => x.FullName).ThenBy(x => x.Id).Select(x => new StaffDirectoryItem(x.Id, x.FullName)).ToListAsync(ct);
+            .OrderBy(x => x.FullName).ThenBy(x => x.Id).Skip(paging.Offset).Take(paging.PageSize + 1)
+            .Select(x => new StaffDirectoryItem(x.Id, x.FullName)).ToListAsync(ct);
 
     public static Task<Dictionary<Guid, string>> ActiveSellers(NpgsqlDataSource data, CancellationToken ct) =>
         Names(data, "SELECT id,shop_name FROM identity.sellers WHERE status='ACTIVE'", null, ct);

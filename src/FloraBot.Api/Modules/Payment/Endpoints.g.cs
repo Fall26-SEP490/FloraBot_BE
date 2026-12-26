@@ -31,12 +31,6 @@ public sealed record AdminRefundRequest(
     long p_amount,
     string p_reason);
 
-public sealed record CreateRefundRequest(
-    Guid p_order,
-    long p_amount,
-    string p_reason,
-    string? p_gateway = null);
-
 public sealed record ApproveRefundRequest(
     Guid p_refund);
 
@@ -69,9 +63,6 @@ public static class PaymentEndpoints
         app.MapPost("/api/operations/flows/admin_refund", async (AdminRefundRequest input, HttpContext http, FlowExecutor executor, CancellationToken ct) =>
             await executor.ExecuteAsync("admin_refund", "operations", JsonSerializer.SerializeToElement(input), http, ct))
             .WithName("admin_refund").WithTags("Payment").Produces<FlowResult>().RequireAuthorization("OperationsManager");
-        app.MapPost("/api/operations/flows/create_refund", async (CreateRefundRequest input, HttpContext http, FlowExecutor executor, CancellationToken ct) =>
-            await executor.ExecuteAsync("create_refund", "operations", JsonSerializer.SerializeToElement(input), http, ct))
-            .WithName("create_refund").WithTags("Payment").Produces<FlowResult>().RequireAuthorization("OperationsManager");
         app.MapPost("/api/operations/flows/approve_refund", async (ApproveRefundRequest input, HttpContext http, FlowExecutor executor, CancellationToken ct) =>
             await executor.ExecuteAsync("approve_refund", "operations", JsonSerializer.SerializeToElement(input), http, ct))
             .WithName("approve_refund").WithTags("Payment").Produces<FlowResult>().RequireAuthorization("OperationsManager");

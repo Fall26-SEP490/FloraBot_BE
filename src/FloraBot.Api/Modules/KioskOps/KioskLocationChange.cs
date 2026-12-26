@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using FloraBot.Api.Infrastructure;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -87,7 +88,7 @@ public static class KioskLocationChange
     public static void MapKioskLocationChange(this WebApplication app)
     {
         app.MapGet("/api/sellers/{sellerId:guid}/kiosks/{kioskId:guid}/location-requests", async (
-            Guid sellerId, Guid kioskId, NpgsqlDataSource data, HttpContext http, CancellationToken ct) =>
+            Guid sellerId, Guid kioskId, int? page, int? pageSize, NpgsqlDataSource data, HttpContext http, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
             if (!Guid.TryParse(http.User.FindFirstValue("sub"), out var actor) ||
@@ -96,29 +97,34 @@ public static class KioskLocationChange
             await using var conn = await data.OpenConnectionAsync(ct);
             if (!await ActiveActor(conn, null, actor, "SELLER", ct))
                 return Results.Forbid();
+            var paging = PageRequest.Create(page, pageSize);
             var items = new List<KioskLocationChangeResponse>();
             await using var cmd = new NpgsqlCommand("""
                 SELECT r.id,r.kiosk_id,r.seller_id,r.address,r.latitude,r.longitude,r.reason,
                        r.status,r.created_at,r.reviewed_by,r.reviewed_at,r.review_note
                 FROM kiosk_ops.kiosk_location_requests r
                 WHERE r.seller_id=@seller AND r.kiosk_id=@kiosk
-                ORDER BY r.created_at DESC LIMIT 50
+                ORDER BY r.created_at DESC,r.id DESC LIMIT @limit OFFSET @offset
                 """, conn);
             cmd.Parameters.AddWithValue("seller", sellerId);
             cmd.Parameters.AddWithValue("kiosk", kioskId);
+            cmd.Parameters.AddWithValue("limit", paging.PageSize + 1);
+            cmd.Parameters.AddWithValue("offset", paging.Offset);
             await using var reader = await cmd.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct)) items.Add(Map(reader));
-            return Results.Ok(items);
-        }).RequireAuthorization("Seller", "SameSeller").WithTags("KioskOps");
+            return Results.Ok(paging.CreateResponse(items));
+        }).RequireAuthorization("Seller", "SameSeller").WithTags("KioskOps")
+          .Produces<PagedListResponse<KioskLocationChangeResponse>>();
 
         app.MapGet("/api/operations/kiosk-location-requests", async (
-            string? status, NpgsqlDataSource data, HttpContext http, CancellationToken ct) =>
+            string? status, int? page, int? pageSize, NpgsqlDataSource data, HttpContext http, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
             if (!Guid.TryParse(http.User.FindFirstValue("sub"), out var actor)) return Results.Unauthorized();
             if (status is not null && status is not ("REQUESTED" or "APPROVED" or "REJECTED")) return Results.BadRequest();
             await using var conn = await data.OpenConnectionAsync(ct);
             if (!await ActiveActor(conn, null, actor, "OPERATIONS_MANAGER", ct)) return Results.Forbid();
+            var paging = PageRequest.Create(page, pageSize);
             var items = new List<KioskLocationChangeResponse>();
             await using var cmd = new NpgsqlCommand("""
                 SELECT r.id,r.kiosk_id,r.seller_id,r.address,r.latitude,r.longitude,r.reason,
@@ -126,14 +132,17 @@ public static class KioskLocationChange
                 FROM kiosk_ops.kiosk_location_requests r
                 JOIN kiosk_ops.manager_kiosks m ON m.kiosk_id=r.kiosk_id AND m.manager_id=@actor
                 WHERE (@status IS NULL OR r.status=@status)
-                ORDER BY r.created_at DESC LIMIT 100
+                ORDER BY r.created_at DESC,r.id DESC LIMIT @limit OFFSET @offset
                 """, conn);
             cmd.Parameters.AddWithValue("actor", actor);
             cmd.Parameters.Add("status", NpgsqlDbType.Text).Value = (object?)status ?? DBNull.Value;
+            cmd.Parameters.AddWithValue("limit", paging.PageSize + 1);
+            cmd.Parameters.AddWithValue("offset", paging.Offset);
             await using var reader = await cmd.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct)) items.Add(Map(reader));
-            return Results.Ok(items);
-        }).RequireAuthorization("OperationsManager").WithTags("KioskOps");
+            return Results.Ok(paging.CreateResponse(items));
+        }).RequireAuthorization("OperationsManager").WithTags("KioskOps")
+          .Produces<PagedListResponse<KioskLocationChangeResponse>>();
 
         app.MapPost("/api/operations/kiosk-location-requests/{id:guid}/review", async (
             Guid id, ReviewKioskLocationChangeRequest input, NpgsqlDataSource data,

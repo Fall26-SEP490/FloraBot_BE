@@ -8,7 +8,7 @@ public static class FinancialEvidence
     {
         var sql = purpose switch
         {
-            "confirm_refund" => "SELECT EXISTS(SELECT 1 FROM payment.payments WHERE id=@id AND kind='REFUND')",
+            "confirm_refund" => "SELECT EXISTS(SELECT 1 FROM payment.payments WHERE id=@id AND kind='REFUND' AND NOT is_direct_receipt AND funding_provenance IS DISTINCT FROM 'SELLER_DIRECT')",
             "pay_withdrawal" => "SELECT EXISTS(SELECT 1 FROM payment.withdrawal_requests WHERE id=@id)",
             _ => null
         };

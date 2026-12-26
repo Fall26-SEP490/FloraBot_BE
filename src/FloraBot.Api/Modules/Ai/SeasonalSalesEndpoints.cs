@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using FloraBot.Api.Infrastructure;
 using Npgsql;
 
 namespace FloraBot.Api.Modules.Ai;
@@ -37,7 +38,7 @@ public static class SeasonalSalesEndpoints
             .RequireAuthorization("Merchant", "SameSeller")
             .WithTags("Ai")
             .WithSummary("Gợi ý bán hoa theo tháng và danh mục của cửa hàng")
-            .Produces<List<SeasonalSellingSuggestion>>()
+            .Produces<PagedListResponse<SeasonalSellingSuggestion>>()
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status401Unauthorized)
             .ProducesProblem(StatusCodes.Status403Forbidden)
@@ -155,7 +156,7 @@ public static class SeasonalSalesEndpoints
     }
 
     private static async Task<IResult> GetSeasonalAdviceAsync(
-        Guid sellerId, int year, int month, DateOnly? historyFrom, DateOnly? historyTo,
+        Guid sellerId, int year, int month, DateOnly? historyFrom, DateOnly? historyTo, int? page, int? pageSize,
         HttpContext http, NpgsqlDataSource data, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
@@ -187,9 +188,11 @@ public static class SeasonalSalesEndpoints
                     .ToDictionary(g => g.Key, g => g.Sum(o => o.InvoiceCount));
         }
 
-        return Results.Ok(SeasonalSellingAdvice.Build(forecastStart,
+        var paging = PageRequest.Create(page, pageSize);
+        var rows = SeasonalSellingAdvice.Build(forecastStart,
             SeasonalCalendar.GetHolidaysInMonth(year, month),
-            products.Select(p => (p.Name, p.Tags, recentInvoices.GetValueOrDefault(p.Id)))));
+            products.Select(p => (p.Name, p.Tags, recentInvoices.GetValueOrDefault(p.Id))));
+        return Results.Ok(paging.CreateResponse(rows.Skip(paging.Offset).Take(paging.PageSize + 1).ToArray()));
     }
 
     private static async Task<IResult> GetSalesCsvAsync(

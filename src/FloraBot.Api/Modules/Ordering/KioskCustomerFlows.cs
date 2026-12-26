@@ -48,11 +48,12 @@ public static class KioskCustomerFlows
             return Results.Ok(new DeviceSupportResult(id));
         }).AllowAnonymous().RequireRateLimiting("kiosk-support").Produces<DeviceSupportResult>();
 
-        app.MapGet("/api/kiosks/{kioskId:guid}/pickup/orders", async (Guid kioskId, HttpContext http,
+        app.MapGet("/api/kiosks/{kioskId:guid}/pickup/orders", async (Guid kioskId, int? page, int? pageSize, HttpContext http,
             NpgsqlDataSource source, CancellationToken ct) =>
         {
             if (http.User.FindFirstValue("kiosk_id") != kioskId.ToString()) return Results.Forbid();
             http.Response.Headers.CacheControl = "no-store";
+            var paging = PageRequest.Create(page, pageSize);
             await using var command = source.CreateCommand("""
                 SELECT o.id,o.order_code,coalesce(r.display_snapshot->>'product','Đơn hoa'),o.status,r.pickup_before
                 FROM ordering.orders o JOIN ordering.web_requests r ON r.order_id=o.id
@@ -60,15 +61,17 @@ public static class KioskCustomerFlows
                   AND o.status IN ('PAID','DISPENSING') AND r.pickup_at <= public.app_now()
                   AND r.pickup_before > public.app_now()
                   AND EXISTS(SELECT 1 FROM ordering.order_items i WHERE i.order_id=o.id AND i.item_type='BOUQUET' AND i.line_status='ACTIVE')
-                ORDER BY r.pickup_at,o.id LIMIT 50
+                ORDER BY r.pickup_at,o.id LIMIT @limit OFFSET @offset
                 """);
             command.Parameters.AddWithValue("kiosk", kioskId);
             command.Parameters.AddWithValue("customer", Guid.Parse(http.User.FindFirstValue("sub")!));
+            command.Parameters.AddWithValue("limit", paging.PageSize + 1);
+            command.Parameters.AddWithValue("offset", paging.Offset);
             var orders = new List<KioskPickupOrder>();
             await using var reader = await command.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct)) orders.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetDateTime(4)));
-            return Results.Ok(orders);
-        }).RequireAuthorization("KioskMember").Produces<List<KioskPickupOrder>>();
+            return Results.Ok(paging.CreateResponse(orders));
+        }).RequireAuthorization("KioskMember").Produces<PagedListResponse<KioskPickupOrder>>();
 
         app.MapGet("/api/kiosks/{kioskId:guid}/pickup/orders/{orderId:guid}", async (Guid kioskId, Guid orderId,
             HttpContext http, NpgsqlDataSource source, CancellationToken ct) =>
