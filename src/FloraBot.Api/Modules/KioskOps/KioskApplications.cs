@@ -921,7 +921,7 @@ public static partial class KioskApplications
                 .Where(a => a.AssignedKioskId.HasValue && a.Status == "ACTIVE")
                 .Select(a => a.AssignedKioskId!.Value);
             var inventory = await db.Kiosks.AsNoTracking().Where(k => includeArchived || k.Status != "DISABLED")
-                .OrderBy(k => k.Status == "DISABLED").ThenBy(k => k.Code).ThenBy(k => k.Id)
+                .OrderByDescending(k => k.CreatedAt).ThenByDescending(k => k.Id)
                 .Skip(paging.Offset).Take(paging.PageSize + 1)
                 .Select(k => new
                 {
