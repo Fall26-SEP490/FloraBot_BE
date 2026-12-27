@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
 using System.Text;
+using FloraBot.Api.Infrastructure;
 using FloraBot.Api.Modules.KioskOps;
 using FloraBot.Api.Modules.Ordering;
 using Microsoft.Extensions.DependencyInjection;
@@ -205,6 +206,27 @@ public sealed class KioskLocationTests(ApiFactory factory) : IClassFixture<ApiFa
         cmd.Parameters.AddWithValue("relay", relayChannel);
         cmd.Parameters.AddWithValue("zone", (object?)zone ?? DBNull.Value);
         await cmd.ExecuteNonQueryAsync();
+    }
+
+    [Fact]
+    public async Task SellerKioskListCountsBothSlotZonesForEachOwnedKiosk()
+    {
+        var seller = Guid.NewGuid();
+        var user = Guid.NewGuid();
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        await SeedSellerAsync(seller, user);
+        await SeedKioskAsync(first, $"K-{first:N}", "First", "Addr", "HCM", "ONLINE", 10.77, 106.69, seller);
+        await SeedKioskAsync(second, $"K-{second:N}", "Second", "Addr", "HCM", "OFFLINE", 10.77, 106.69, seller);
+        await SeedSlotAsync(Guid.NewGuid(), first, "S01", seller, 0, "WALK_IN");
+        await SeedSlotAsync(Guid.NewGuid(), first, "S02", seller, 1, "PREORDER");
+        await SeedSlotAsync(Guid.NewGuid(), second, "S01", seller, 0, "WALK_IN");
+
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", factory.Token("SELLER", sellerId: seller, userId: user));
+        var page = await client.GetFromJsonAsync<PagedListResponse<SellerKioskDto>>("/api/me/kiosks");
+        Assert.Equal(2, Assert.Single(page!.Items, k => k.Id == first).SlotCount);
+        Assert.Equal(1, Assert.Single(page.Items, k => k.Id == second).SlotCount);
     }
 
     [Fact]

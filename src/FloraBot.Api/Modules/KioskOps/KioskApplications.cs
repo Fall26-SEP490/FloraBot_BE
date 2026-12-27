@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Security.Claims;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using DotNetCore.CAP;
@@ -47,7 +46,10 @@ public sealed record UpdateManagerKioskResponse(Guid Id, string Code, string Nam
 public sealed record SubmitInstallationReportRequest(string Report);
 public sealed record AttachKioskEvidenceRequest(Guid Id, string Reference);
 public sealed record ConfirmKioskRefundRequest(string Reference, string EvidenceReference);
-public sealed record ProvisionKioskKeyResponse(Guid KioskId, string ApiKey);
+public sealed record ProvisionKioskKeyResponse(Guid KioskId, string ApiKey)
+{
+    public override string ToString() => "[Kiosk API key redacted]";
+}
 public sealed record EnrollKioskResponse(Guid Id, string Code, string Name, int SlotCount, string Status, string ApiKey,
     int WalkInSlots = 0, int PreorderSlots = 0, Guid? ApplicationId = null, Esp32ProvisioningStatus? Provisioning = null,
     long? AnnualRentalPrice = null);
@@ -1051,6 +1053,7 @@ public static partial class KioskApplications
             NpgsqlDataSource data,
             FloraDbContext db,
             Esp32ProvisioningStore provisioning,
+            IDataProtectionProvider protection,
             CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
@@ -1092,8 +1095,8 @@ public static partial class KioskApplications
                     return Results.Problem(statusCode: 400, detail: "Vui lòng cung cấp tọa độ kiosk hợp lệ.");
             }
 
-            var rawApiKey = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-            var keyHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(rawApiKey)));
+            var rawApiKey = KioskConnectionKeys.Generate();
+            var keyHash = KioskConnectionKeys.Hash(rawApiKey);
 
             await using var connection = await data.OpenConnectionAsync(ct);
             await using var transaction = await connection.BeginTransactionAsync(ct);
@@ -1132,6 +1135,7 @@ public static partial class KioskApplications
                 assignment.Parameters.AddWithValue("actor", actor);
                 assignment.Parameters.AddWithValue("kiosk", kioskId);
                 await assignment.ExecuteNonQueryAsync(ct);
+                await KioskConnectionKeys.StoreAsync(connection, transaction, protection, kioskId, rawApiKey, ct);
                 if (provisioning.Enabled)
                     await provisioning.EnqueueAsync(connection, transaction, kioskId, actor, ct);
                 await transaction.CommitAsync(ct);
@@ -1153,7 +1157,7 @@ public static partial class KioskApplications
                 provisioning.Enabled ? new Esp32ProvisioningStatus("PENDING", null, 0, null) : null,
                 application?.AnnualFee ?? input.AnnualRentalPrice));
         }).RequireAuthorization("OperationsManager").WithTags("KioskOnboarding").Produces<EnrollKioskResponse>(201)
-          .WithDescription("Manager tạo kiosk mở cho thuê bằng address, coordinates, walkInSlots, preorderSlots và annualRentalPrice; giá là giá tổng năm riêng cho kiosk. Có thể tiếp tục enroll theo applicationId trong luồng cũ. Manager tạo tủ được tự gán quyền xem cấu hình ESP32; không cần Admin phân công ban đầu. Kiosk được tạo OFFLINE; provisioning state tách biệt trạng thái ONLINE. API key chỉ trả một lần, không trả bí mật ESP32 trong response.");
+          .WithDescription("Manager tạo kiosk mở cho thuê bằng address, coordinates, walkInSlots, preorderSlots và annualRentalPrice; giá là giá tổng năm riêng cho kiosk. Có thể tiếp tục enroll theo applicationId trong luồng cũ. Manager tạo tủ được tự gán quyền xem cấu hình ESP32. Kiosk được tạo OFFLINE. Phản hồi no-store chứa khóa màn hình kiosk, có thể xem lại qua endpoint kiểm tra phân công hiện tại.");
 
         // Operations Manager: update an unassigned rental kiosk offer. Physical identities stay immutable.
         app.MapPut("/api/operations/kiosks/{id:guid}", async (
@@ -1398,19 +1402,27 @@ public static partial class KioskApplications
         .WithDescription("Xóa kiosk và các ô trống không còn dữ liệu tham chiếu. Không xóa đơn hàng, thanh toán hoặc lịch sử; trả 409 nếu còn Seller, hợp đồng đang hoạt động, hồ sơ đang xử lý hoặc dữ liệu lịch sử phụ thuộc. API lưu trữ mềm hiện tại không thay đổi.")
         .Produces(204).ProducesProblem(403).ProducesProblem(404).ProducesProblem(409);
 
-        // 15b. Operations Manager: Provision / Rotate kiosk key (once-only no-store response)
+        // 15b. Operations Manager: Provision / Rotate kiosk screen API key
         app.MapPost("/api/operations/kiosks/{id:guid}/provision-key", async (
             Guid id,
             HttpContext http,
             NpgsqlDataSource data,
+            IDataProtectionProvider protection,
             CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
             var actor = Actor(http);
-            var rawApiKey = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-            var keyHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(rawApiKey)));
+            var rawApiKey = KioskConnectionKeys.Generate();
+            var keyHash = KioskConnectionKeys.Hash(rawApiKey);
 
-            await using var command = data.CreateCommand("SELECT flow.kiosk_provision_key(@id, @keyHash, @actor)");
+            await using var connection = await data.OpenConnectionAsync(ct);
+            await using var transaction = await connection.BeginTransactionAsync(ct);
+            var access = await Esp32ConfigurationSessions.ResolveAsync(connection, transaction, id, actor,
+                "OPERATIONS_MANAGER", ct, lockForUpdate: true);
+            if (!access.ActorActive) return Results.Forbid();
+            if (access.Kiosk is not { Status: not "DISABLED" }) return Results.NotFound();
+            await using var command = new NpgsqlCommand("SELECT flow.kiosk_provision_key(@id, @keyHash, @actor)",
+                connection, transaction);
             command.Parameters.AddWithValue("id", id);
             command.Parameters.AddWithValue("keyHash", keyHash);
             command.Parameters.AddWithValue("actor", actor);
@@ -1418,15 +1430,18 @@ public static partial class KioskApplications
             try
             {
                 await command.ExecuteScalarAsync(ct);
+                await KioskConnectionKeys.StoreAsync(connection, transaction, protection, id, rawApiKey, ct);
+                await transaction.CommitAsync(ct);
                 return Results.Ok(new ProvisionKioskKeyResponse(id, rawApiKey));
             }
             catch (PostgresException ex) when (ex.SqlState == "P0001")
             {
                 return Results.Problem(statusCode: 409, detail: ex.MessageText);
             }
-        }).RequireAuthorization("OperationsManager").WithTags("KioskOnboarding").Produces<ProvisionKioskKeyResponse>();
+        }).RequireAuthorization("OperationsManager").WithTags("KioskOnboarding").Produces<ProvisionKioskKeyResponse>()
+          .ProducesProblem(403).ProducesProblem(404).ProducesProblem(409);
 
-        // 16. Technician: List assigned installation jobs, including handed-over history
+        // 16. Technician: List assigned installation jobs, including handed-over and returned history
         app.MapGet("/api/staff/kiosk-installations", async (
             int? page,
             int? pageSize,
@@ -1438,7 +1453,7 @@ public static partial class KioskApplications
             var actor = Actor(http);
             var paging = PageRequest.Create(page, pageSize);
             var list = await db.KioskApplications.AsNoTracking()
-                .Where(x => x.AssignedTechnicianId == actor && (x.Status == "SCHEDULED" || x.Status == "INSTALLING" || x.Status == "AWAITING_HANDOVER" || x.Status == "ACTIVE"))
+                .Where(x => x.AssignedTechnicianId == actor && (x.Status == "SCHEDULED" || x.Status == "INSTALLING" || x.Status == "AWAITING_HANDOVER" || x.Status == "ACTIVE" || x.Status == "RETURNED"))
                 .OrderBy(x => x.ScheduledDate).ThenBy(x => x.Id)
                 .Skip(paging.Offset).Take(paging.PageSize + 1).ToListAsync(ct);
             var hasMore = list.Count > paging.PageSize;

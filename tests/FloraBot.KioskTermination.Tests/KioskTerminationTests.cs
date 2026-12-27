@@ -131,6 +131,41 @@ public sealed partial class KioskTerminationIntegrationTests : IClassFixture<Kio
         _client.DefaultRequestHeaders.Authorization = null;
     }
 
+    [Theory]
+    [InlineData(-1, "RETURNED")]
+    [InlineData(1, "ACTIVE")]
+    public async Task CompletedRemovalUpdatesOnlyTheInstallationBeforeTheRequest(
+        int handoverDayOffset, string expectedStatus)
+    {
+        var f = await SeedDatabaseFixtureAsync();
+        using var scope = _factory.Services.CreateScope();
+        var data = scope.ServiceProvider.GetRequiredService<NpgsqlDataSource>();
+        await using var connection = await data.OpenConnectionAsync();
+        await using var tx = await connection.BeginTransactionAsync();
+        await using var command = new NpgsqlCommand("""
+            INSERT INTO kiosk_ops.kiosk_applications(
+                id,customer_id,package_id,shop_name,phone,contact_email,installation_address,latitude,longitude,
+                bank_name,bank_holder,bank_account_no_enc,status,seller_id,assigned_kiosk_id,handover_at)
+            VALUES(@app,@customer,'20000000-0000-0000-0000-00000000000c','Test Installation',
+                '0912345678','installation@example.invalid','Test location',10.78,106.69,
+                'TEST','TEST','test-only','ACTIVE',@seller,@kiosk,
+                public.app_now() + @handoverDayOffset * interval '1 day');
+            INSERT INTO kiosk_ops.kiosk_terminations(id,kiosk_id,seller_id,requested_by,reason,status)
+            VALUES(@termination,@kiosk,@seller,@requester,'Request to dismantle kiosk','ACCEPTED');
+            UPDATE kiosk_ops.kiosk_terminations SET status='COMPLETED',completed_at=public.app_now()
+            WHERE id=@termination;
+            SELECT status FROM kiosk_ops.kiosk_applications WHERE id=@app;
+            """, connection, tx);
+        command.Parameters.AddWithValue("app", Guid.NewGuid());
+        command.Parameters.AddWithValue("termination", Guid.NewGuid());
+        command.Parameters.AddWithValue("customer", f.CustomerUserId);
+        command.Parameters.AddWithValue("seller", f.SellerId);
+        command.Parameters.AddWithValue("kiosk", f.KioskId);
+        command.Parameters.AddWithValue("requester", f.SellerUserId);
+        command.Parameters.AddWithValue("handoverDayOffset", handoverDayOffset);
+        Assert.Equal(expectedStatus, (string?)await command.ExecuteScalarAsync());
+    }
+
     private void EnsureDatabaseConfigured()
     {
         Assert.False(

@@ -7,6 +7,7 @@ using FloraBot.Api.Data;
 using FloraBot.Api.Data.Entities;
 using FloraBot.Api.Modules.Identity;
 using FloraBot.Api.Modules.Notify;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using NpgsqlTypes;
@@ -165,7 +166,7 @@ public static partial class KioskApplications
           .WithDescription("acceptances contains only records owned by the current applicant, with version and original rental details. Each unit includes managedByMe, true only when the current Operations Manager is assigned to that kiosk. Inventory visibility remains unchanged; use managedByMe to show ESP32 configuration actions.");
 
         group.MapPost("", async (JsonObject input, HttpContext http, NpgsqlDataSource data,
-            Esp32ProvisioningStore provisioning, CancellationToken ct) =>
+            Esp32ProvisioningStore provisioning, IDataProtectionProvider protection, CancellationToken ct) =>
         {
             string Field(string key) => input[key]?.ToString().Trim() ?? "";
             if (input.ToJsonString().Length > 6000) return Results.BadRequest();
@@ -199,9 +200,12 @@ public static partial class KioskApplications
                     add.Parameters.AddWithValue("count", count);
                     var kiosks = (Guid[]?)await add.ExecuteScalarAsync(ct);
                     if (kiosks is not { Length: > 0 }) throw new InvalidOperationException("Warehouse creation returned no kiosks.");
-                    if (provisioning.Enabled)
-                        foreach (var kioskId in kiosks)
+                    foreach (var kioskId in kiosks)
+                    {
+                        await KioskConnectionKeys.StoreAsync(connection, transaction, protection, kioskId, KioskConnectionKeys.Generate(), ct);
+                        if (provisioning.Enabled)
                             await provisioning.EnqueueAsync(connection, transaction, kioskId, Actor(http), ct);
+                    }
                     await transaction.CommitAsync(ct);
                     return Results.Ok(new RentalActionResponse(kiosks[^1]) { Ids = kiosks });
                 }

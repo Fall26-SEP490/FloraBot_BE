@@ -36,7 +36,8 @@ public sealed record SellerKioskDto(
     double? Longitude,
     KioskCoordinates? Coordinates,
     bool LocationComplete,
-    bool CanEditLocation);
+    bool CanEditLocation,
+    int SlotCount);
 
 public sealed record UpdateKioskLocationRequest(
     string? Address,
@@ -304,6 +305,11 @@ public static class KioskLocations
             .OrderByDescending(k => k.CreatedAt)
             .ThenBy(k => k.Id)
             .Skip(paging.Offset).Take(paging.PageSize + 1)
+            .Select(k => new
+            {
+                k.Id, k.Code, k.Name, k.Address, k.Region, k.Status,
+                k.Latitude, k.Longitude, SlotCount = k.Slots.Count
+            })
             .ToListAsync(ct);
         if (manager.HasValue && paging.Page == 1 && kiosks.Count == 0) return Results.NotFound();
         var hasMore = kiosks.Count > paging.PageSize;
@@ -328,7 +334,8 @@ public static class KioskLocations
                 k.Longitude,
                 coords,
                 isComplete,
-                canEditLocation);
+                canEditLocation,
+                k.SlotCount);
         }).ToList();
 
         return Results.Ok(new PagedListResponse<SellerKioskDto>(result, paging.Page, paging.PageSize, hasMore));

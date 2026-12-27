@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using FloraBot.Api.Modules.KioskOps;
 using Microsoft.Extensions.DependencyInjection;
@@ -9,6 +11,50 @@ public sealed class Esp32ConfigurationDatabaseTests(ApiFactory factory) : IClass
 {
     private const string Password = "Synthetic-esp32-account-password";
     private const string ReplacementPassword = "Synthetic-replacement-password";
+
+    [Fact]
+    public async Task ScreenKeyRevealRequiresCurrentAssignmentAndDoesNotRotateTheKey()
+    {
+        await using var f = await Seed();
+        using var manager = Client("OPERATIONS_MANAGER", f.Manager);
+        using var otherManager = Client("OPERATIONS_MANAGER", f.OtherManager);
+        using var technician = Client("TECHNICIAN", f.Technician);
+        var inventoryPath = $"/api/operations/kiosks/{f.Kiosk}/connection-key";
+        var installPath = $"/api/staff/kiosk-installations/{f.Installation}/connection-key";
+        var rotatePath = $"/api/operations/kiosks/{f.Kiosk}/provision-key";
+
+        using var unavailable = await manager.PostAsync(inventoryPath, null);
+        Assert.Equal(HttpStatusCode.Conflict, unavailable.StatusCode);
+        using var foreignRotation = await otherManager.PostAsync(rotatePath, null);
+        Assert.Equal(HttpStatusCode.NotFound, foreignRotation.StatusCode);
+        using var rotation = await manager.PostAsync(rotatePath, null);
+        rotation.EnsureSuccessStatusCode();
+        var issued = (await rotation.Content.ReadFromJsonAsync<ProvisionKioskKeyResponse>())!;
+
+        using var managerRead = await manager.PostAsync(inventoryPath, null);
+        using var technicianRead = await technician.PostAsync(installPath, null);
+        foreach (var read in new[] { managerRead, technicianRead })
+        {
+            read.EnsureSuccessStatusCode();
+            Assert.True(read.Headers.CacheControl?.NoStore == true);
+            var current = (await read.Content.ReadFromJsonAsync<ProvisionKioskKeyResponse>())!;
+            Assert.Equal(f.Kiosk, current.KioskId);
+            Assert.True(issued.ApiKey == current.ApiKey, "Reveal must return the current screen credential.");
+        }
+
+        using var foreignRead = await otherManager.PostAsync(inventoryPath, null);
+        Assert.Equal(HttpStatusCode.NotFound, foreignRead.StatusCode);
+        await f.Execute("UPDATE kiosk_ops.kiosk_applications SET assigned_technician_id=@otherTechnician WHERE id=@installation");
+        using var revoked = await technician.PostAsync(installPath, null);
+        Assert.Equal(HttpStatusCode.NotFound, revoked.StatusCode);
+
+        HttpClient Client(string role, Guid actor)
+        {
+            var client = factory.CreateClient();
+            client.DefaultRequestHeaders.Authorization = new("Bearer", factory.Token(role, userId: actor));
+            return client;
+        }
+    }
 
     [Fact]
     public async Task ManagerScopeUsesCurrentAssignmentAndRevokesPreviousManagerAfterReassignment()

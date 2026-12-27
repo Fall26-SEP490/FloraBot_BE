@@ -6,7 +6,7 @@ Expose public device configuration metadata separately from secret-bearing
 `config.local.h` downloads. Operations Managers require current kiosk assignment;
 Technicians require current assignment to a live installation. Admin has metadata
 oversight only. Completed installation history does not extend provisioning rights.
-The kiosk screen API key and existing provisioning endpoints are unchanged.
+The kiosk screen API key uses a separate endpoint and credential from ESP32.
 
 Every download requires the caller's current password. Identity owns this check,
 KioskOps owns assignment reads and generation, and Notify owns access audit.
@@ -32,3 +32,13 @@ All responses disable caching. Downloads have auth rate limiting and attachment
 headers; the OpenAPI workflow describes file responses and stable error codes.
 FE must keep submitted passwords and downloaded firmware configuration out of
 persistent storage, analytics, logs, previews and source control.
+
+## Kiosk screen API key access
+
+Managers can reveal the key for their assigned kiosk and Technicians can reveal
+it for an active installation assigned to them. These separate POST endpoints
+use the current authenticated session, recheck assignment in the disclosure
+transaction, record audit, and return no-store responses. New or rotated keys
+are protected using the existing persistent Data Protection ring. Kiosk
+authentication still uses the hash. Keys from before this change may only have
+a hash; a Manager can explicitly rotate a key before it becomes viewable.

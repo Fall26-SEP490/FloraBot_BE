@@ -407,6 +407,7 @@ PrivateEvidence.MapPrivateEvidence(app);
 app.MapRegistration();
 app.MapOnboardingPackages();
 app.MapKioskApplications();
+app.MapKioskConnectionKeys();
 app.MapEsp32Configuration();
 app.MapEsp32Provisioning();
 app.MapSlotLayoutRequests();
