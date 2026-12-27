@@ -405,7 +405,6 @@ app.MapProductPhotos();
 app.MapProducts();
 PrivateEvidence.MapPrivateEvidence(app);
 app.MapRegistration();
-app.MapOnboardingPackages();
 app.MapKioskApplications();
 app.MapKioskConnectionKeys();
 app.MapEsp32Configuration();

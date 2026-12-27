@@ -65,8 +65,6 @@ public sealed record KioskRefundBankResponse(string BankName, string Holder, str
 public sealed record KioskApplicationResponse(
     Guid Id,
     Guid CustomerId,
-    Guid PackageId,
-    string PackageName,
     long AnnualFee,
     int TotalSlots,
     string ShopName,
@@ -976,9 +974,8 @@ public static partial class KioskApplications
           .WithSummary("Xem kiosk Manager đã cấu hình và đang mở cho thuê")
           .Produces<PagedListResponse<KioskRentalOfferResponse>>(200).Produces(403);
 
-        // 14. Operations Manager: List eligible kiosks (legacy scheduling view)
+        // 14. Operations Manager: List eligible kiosks for an application
         app.MapGet("/api/operations/eligible-kiosks", async (
-            Guid? packageId,
             Guid? applicationId,
             int? page,
             int? pageSize,
@@ -1005,12 +1002,6 @@ public static partial class KioskApplications
                     requiredWalk = application.WalkInSlots;
                     requiredPre = application.PreorderSlots;
                 }
-            }
-            else if (packageId.HasValue)
-            {
-                var pkg = await OnboardingPackages.FindActiveAnnualPackageAsync(db, packageId.Value, ct);
-                if (pkg is not null)
-                    requiredTotal = pkg.TotalSlots;
             }
 
             var reservedKioskIds = db.KioskApplications.AsNoTracking()
@@ -2019,8 +2010,6 @@ public static partial class KioskApplications
         return new KioskApplicationResponse(
             row.Id,
             row.CustomerId,
-            row.PackageId,
-            row.PackageName ?? "Kiosk theo nhu cầu",
             row.AnnualFee.GetValueOrDefault(),
             row.TotalSlots.GetValueOrDefault(2),
             row.ShopName,

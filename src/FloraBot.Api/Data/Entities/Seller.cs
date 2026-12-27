@@ -15,12 +15,6 @@ public partial class Seller
 
     public string Status { get; set; } = null!;
 
-    public Guid? PackageId { get; set; }
-
-    public DateOnly? PackageExpiresAt { get; set; }
-
-    public DateTime? PackageExpiresAtTs { get; set; }
-
     public string? ContactEmail { get; set; }
 
     public string? BrandTone { get; set; }
@@ -34,8 +28,6 @@ public partial class Seller
     public DateTime CreatedAt { get; set; }
 
     public DateTime UpdatedAt { get; set; }
-
-    public virtual SubscriptionPackage? Package { get; set; }
 
     public virtual ICollection<Subscription> Subscriptions { get; set; } = new List<Subscription>();
 
