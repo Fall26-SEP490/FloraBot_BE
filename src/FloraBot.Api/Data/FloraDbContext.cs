@@ -48,7 +48,6 @@ public partial class FloraDbContext : DbContext
 
     public virtual DbSet<Subscription> Subscriptions { get; set; }
 
-    public virtual DbSet<SubscriptionPackage> SubscriptionPackages { get; set; }
 
     public virtual DbSet<SystemSetting> SystemSettings { get; set; }
 
@@ -389,7 +388,6 @@ public partial class FloraDbContext : DbContext
             entity.ToTable("kiosk_applications", "kiosk_ops");
             entity.Property(e => e.Id).HasDefaultValueSql("uuid_v7()").HasColumnName("id");
             entity.Property(e => e.CustomerId).HasColumnName("customer_id");
-            entity.Property(e => e.PackageId).HasColumnName("package_id");
             entity.Property(e => e.ShopName).HasColumnName("shop_name");
             entity.Property(e => e.Phone).HasColumnName("phone");
             entity.Property(e => e.ContactEmail).HasColumnName("contact_email");
@@ -405,7 +403,6 @@ public partial class FloraDbContext : DbContext
             entity.Property(e => e.RefundContactPhone).HasColumnName("refund_contact_phone");
             entity.Property(e => e.RefundDetailsSubmittedAt).HasColumnName("refund_details_submitted_at");
             entity.Property(e => e.Status).HasDefaultValueSql("'AWAITING_PAYMENT'::text").HasColumnName("status");
-            entity.Property(e => e.PackageName).HasColumnName("package_name");
             entity.Property(e => e.AnnualFee).HasColumnName("annual_fee");
             entity.Property(e => e.WalkInSlots).HasColumnName("walk_in_slots");
             entity.Property(e => e.PreorderSlots).HasColumnName("preorder_slots");
@@ -435,7 +432,6 @@ public partial class FloraDbContext : DbContext
             entity.Property(e => e.UpdatedAt).HasDefaultValueSql("app_now()").HasColumnName("updated_at");
 
             entity.HasOne(d => d.Customer).WithMany().HasForeignKey(d => d.CustomerId).OnDelete(DeleteBehavior.ClientSetNull);
-            entity.HasOne(d => d.Package).WithMany().HasForeignKey(d => d.PackageId).OnDelete(DeleteBehavior.ClientSetNull);
             entity.HasOne(d => d.Payment).WithMany().HasForeignKey(d => d.PaymentId);
             entity.HasOne(d => d.AssignedTechnician).WithMany().HasForeignKey(d => d.AssignedTechnicianId);
             entity.HasOne(d => d.AssignedKiosk).WithMany().HasForeignKey(d => d.AssignedKioskId);
@@ -625,10 +621,7 @@ public partial class FloraDbContext : DbContext
             entity.Property(e => e.CreatedAt)
                 .HasDefaultValueSql("app_now()")
                 .HasColumnName("created_at");
-            entity.Property(e => e.PackageExpiresAt).HasColumnName("package_expires_at");
-            entity.Property(e => e.PackageExpiresAtTs).HasColumnName("package_expires_at_ts");
             entity.Property(e => e.ContactEmail).HasColumnName("contact_email");
-            entity.Property(e => e.PackageId).HasColumnName("package_id");
             entity.Property(e => e.Phone).HasColumnName("phone");
             entity.Property(e => e.ShopName).HasColumnName("shop_name");
             entity.Property(e => e.Status)
@@ -638,9 +631,6 @@ public partial class FloraDbContext : DbContext
                 .HasDefaultValueSql("app_now()")
                 .HasColumnName("updated_at");
 
-            entity.HasOne(d => d.Package).WithMany(p => p.Sellers)
-                .HasForeignKey(d => d.PackageId)
-                .HasConstraintName("sellers_package_id_fkey");
         });
 
         modelBuilder.Entity<Slot>(entity =>
@@ -734,7 +724,6 @@ public partial class FloraDbContext : DbContext
             entity.Property(e => e.CreatedAt)
                 .HasDefaultValueSql("app_now()")
                 .HasColumnName("created_at");
-            entity.Property(e => e.PackageId).HasColumnName("package_id");
             entity.Property(e => e.PaymentId).HasColumnName("payment_id");
             entity.Property(e => e.PeriodFrom).HasColumnName("period_from");
             entity.Property(e => e.PeriodTo).HasColumnName("period_to");
@@ -750,45 +739,12 @@ public partial class FloraDbContext : DbContext
                 .HasDefaultValueSql("app_now()")
                 .HasColumnName("updated_at");
 
-            entity.HasOne(d => d.Package).WithMany(p => p.Subscriptions)
-                .HasForeignKey(d => d.PackageId)
-                .OnDelete(DeleteBehavior.ClientSetNull)
-                .HasConstraintName("subscriptions_package_id_fkey");
-
             entity.HasOne(d => d.Seller).WithMany(p => p.Subscriptions)
                 .HasForeignKey(d => d.SellerId)
                 .OnDelete(DeleteBehavior.ClientSetNull)
                 .HasConstraintName("subscriptions_seller_id_fkey");
         });
 
-        modelBuilder.Entity<SubscriptionPackage>(entity =>
-        {
-            entity.HasKey(e => e.Id).HasName("subscription_packages_pkey");
-
-            entity.ToTable("subscription_packages", "identity");
-
-            entity.HasIndex(e => e.Name, "subscription_packages_name_key").IsUnique();
-
-            entity.Property(e => e.Id)
-                .HasDefaultValueSql("uuid_v7()")
-                .HasColumnName("id");
-            entity.Property(e => e.CreatedAt)
-                .HasDefaultValueSql("app_now()")
-                .HasColumnName("created_at");
-            entity.Property(e => e.MaxSlots).HasColumnName("max_slots");
-            entity.Property(e => e.MonthlyFee).HasColumnName("monthly_fee");
-            entity.Property(e => e.AnnualFee).HasColumnName("annual_fee");
-            entity.Property(e => e.WalkInSlots).HasColumnName("walk_in_slots");
-            entity.Property(e => e.PreorderSlots).HasColumnName("preorder_slots");
-            entity.Property(e => e.BillingCycle).HasDefaultValue("ANNUAL").HasColumnName("billing_cycle");
-            entity.Property(e => e.Name).HasColumnName("name");
-            entity.Property(e => e.Status)
-                .HasDefaultValueSql("'ACTIVE'::text")
-                .HasColumnName("status");
-            entity.Property(e => e.UpdatedAt)
-                .HasDefaultValueSql("app_now()")
-                .HasColumnName("updated_at");
-        });
 
         modelBuilder.Entity<SystemSetting>(entity =>
         {

@@ -8,7 +8,6 @@ public partial class KioskApplication
 
     public Guid CustomerId { get; set; }
 
-    public Guid PackageId { get; set; }
 
     public string PricingMode { get; set; } = "PACKAGE";
     public long? WalkInAnnualPrice { get; set; }
@@ -45,7 +44,6 @@ public partial class KioskApplication
 
     public string Status { get; set; } = null!;
 
-    public string? PackageName { get; set; }
 
     public long? AnnualFee { get; set; }
 
@@ -95,7 +93,6 @@ public partial class KioskApplication
 
     public virtual User Customer { get; set; } = null!;
 
-    public virtual SubscriptionPackage Package { get; set; } = null!;
 
     public virtual Payment? Payment { get; set; }
 

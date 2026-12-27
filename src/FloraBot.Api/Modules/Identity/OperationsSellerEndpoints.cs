@@ -13,10 +13,6 @@ public sealed record OperationsSellerSummary(
     string Phone,
     string? Address,
     string Status,
-    Guid? PackageId,
-    string? PackageName,
-    DateOnly? PackageExpiresAt,
-    DateTime? PackageExpiresAtTs,
     string? ContactEmail,
     string? BrandTone,
     DateTime CreatedAt,
@@ -33,10 +29,6 @@ public sealed record OperationsSellerDetail(
     string Phone,
     string? Address,
     string Status,
-    Guid? PackageId,
-    string? PackageName,
-    DateOnly? PackageExpiresAt,
-    DateTime? PackageExpiresAtTs,
     string? ContactEmail,
     string? BrandTone,
     DateTime CreatedAt,
@@ -78,7 +70,7 @@ public static class OperationsSellerEndpoints
             if (pageNumber < 1 || pageNumber > 100000 || size < 1 || size > 100)
                 return Results.Problem(statusCode: StatusCodes.Status400BadRequest, detail: "Tham số phân trang không hợp lệ.");
 
-            var query = db.Sellers.AsNoTracking().Include(x => x.Package).AsQueryable();
+            var query = db.Sellers.AsNoTracking().AsQueryable();
 
             if (!string.IsNullOrWhiteSpace(status))
             {
@@ -119,9 +111,7 @@ public static class OperationsSellerEndpoints
         {
             http.Response.Headers.CacheControl = "no-store";
 
-            var seller = await db.Sellers.AsNoTracking()
-                .Include(x => x.Package)
-                .SingleOrDefaultAsync(x => x.Id == sellerId, ct);
+            var seller = await db.Sellers.AsNoTracking().SingleOrDefaultAsync(x => x.Id == sellerId, ct);
 
             if (seller is null)
                 return Results.Problem(statusCode: StatusCodes.Status404NotFound, detail: "Shop không tồn tại.");
@@ -191,7 +181,7 @@ public static class OperationsSellerEndpoints
                 return Results.Problem(statusCode: StatusCodes.Status404NotFound, detail: "Shop không tồn tại.");
             }
 
-            // Preservation: do NOT edit contact_email, bank_name, bank_account_no_enc, bank_holder, status, package_id.
+            // Preserve contact_email, bank details and status.
             await using var updateCmd = new NpgsqlCommand("""
                 UPDATE identity.sellers
                 SET shop_name = @shopName,
@@ -220,11 +210,9 @@ public static class OperationsSellerEndpoints
             // Read updated snapshot inside the same transaction BEFORE commit; avoids post-commit race condition
             OperationsSellerDetail detail;
             await using (var selectCmd = new NpgsqlCommand("""
-                SELECT s.id, s.shop_name, s.phone, s.address, s.status, s.package_id, p.name,
-                       s.package_expires_at, s.package_expires_at_ts, s.contact_email, s.brand_tone,
+                SELECT s.id, s.shop_name, s.phone, s.address, s.status, s.contact_email, s.brand_tone,
                        s.created_at, s.updated_at
                 FROM identity.sellers s
-                LEFT JOIN identity.subscription_packages p ON s.package_id = p.id
                 WHERE s.id = @id
                 """, conn, tx))
             {
@@ -242,14 +230,10 @@ public static class OperationsSellerEndpoints
                     reader.GetString(2),
                     reader.IsDBNull(3) ? null : reader.GetString(3),
                     reader.GetString(4),
-                    reader.IsDBNull(5) ? null : reader.GetGuid(5),
+                    reader.IsDBNull(5) ? null : reader.GetString(5),
                     reader.IsDBNull(6) ? null : reader.GetString(6),
-                    reader.IsDBNull(7) ? null : reader.GetFieldValue<DateOnly>(7),
-                    reader.IsDBNull(8) ? null : reader.GetDateTime(8),
-                    reader.IsDBNull(9) ? null : reader.GetString(9),
-                    reader.IsDBNull(10) ? null : reader.GetString(10),
-                    reader.GetDateTime(11),
-                    reader.GetDateTime(12));
+                    reader.GetDateTime(7),
+                    reader.GetDateTime(8));
             }
 
             // Reader closed, commit transaction
@@ -301,19 +285,9 @@ public static class OperationsSellerEndpoints
             await using var tx = await connection.BeginTransactionAsync(ct);
 
             // Row-level lock
-            await using var selectCmd = new NpgsqlCommand("SELECT status, package_id FROM identity.sellers WHERE id = @id FOR UPDATE", connection, tx);
+            await using var selectCmd = new NpgsqlCommand("SELECT status FROM identity.sellers WHERE id = @id FOR UPDATE", connection, tx);
             selectCmd.Parameters.AddWithValue("id", sellerId);
-
-            string? currentStatus = null;
-            Guid? packageId = null;
-            await using (var reader = await selectCmd.ExecuteReaderAsync(ct))
-            {
-                if (await reader.ReadAsync(ct))
-                {
-                    currentStatus = reader.GetString(0);
-                    packageId = reader.IsDBNull(1) ? null : reader.GetGuid(1);
-                }
-            }
+            var currentStatus = (string?)await selectCmd.ExecuteScalarAsync(ct);
 
             if (currentStatus is null)
             {
@@ -332,30 +306,13 @@ public static class OperationsSellerEndpoints
 
             if (currentStatus == "SUSPENDED" && targetStatus == "ACTIVE")
             {
-                if (packageId is null)
-                {
-                    await tx.RollbackAsync(ct);
-                    return Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: "Shop chưa đăng ký gói dịch vụ.");
-                }
-
-                // Lock referenced package row FOR SHARE to avoid concurrent disable slipping through
-                await using var pkgCmd = new NpgsqlCommand("SELECT status FROM identity.subscription_packages WHERE id = @pkgId FOR SHARE", connection, tx);
-                pkgCmd.Parameters.AddWithValue("pkgId", packageId.Value);
-                var pkgStatus = (string?)await pkgCmd.ExecuteScalarAsync(ct);
-                if (pkgStatus != "ACTIVE")
-                {
-                    await tx.RollbackAsync(ct);
-                    return Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: "Gói dịch vụ của shop không còn hoạt động.");
-                }
-
-                // Check flow.package_valid
                 await using var validCmd = new NpgsqlCommand("SELECT flow.package_valid(@id)", connection, tx);
                 validCmd.Parameters.AddWithValue("id", sellerId);
                 var isValid = (bool)(await validCmd.ExecuteScalarAsync(ct) ?? false);
                 if (!isValid)
                 {
                     await tx.RollbackAsync(ct);
-                    return Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: "Gói dịch vụ của shop đã hết hạn.");
+                    return Results.Problem(statusCode: StatusCodes.Status409Conflict, detail: "Shop không có kiosk với kỳ thuê còn hiệu lực.");
                 }
             }
 
@@ -381,11 +338,9 @@ public static class OperationsSellerEndpoints
 
                 // Return snapshot from same transaction to avoid EF re-read race
                 await using var selectDetailCmd = new NpgsqlCommand("""
-                    SELECT s.id, s.shop_name, s.phone, s.address, s.package_id, p.name,
-                           s.package_expires_at, s.package_expires_at_ts, s.contact_email, s.brand_tone,
+                    SELECT s.id, s.shop_name, s.phone, s.address, s.contact_email, s.brand_tone,
                            s.created_at
                     FROM identity.sellers s
-                    LEFT JOIN identity.subscription_packages p ON p.id = s.package_id
                     WHERE s.id = @id
                     """, connection, tx);
                 selectDetailCmd.Parameters.AddWithValue("id", sellerId);
@@ -400,13 +355,9 @@ public static class OperationsSellerEndpoints
                         detailReader.GetString(2),
                         detailReader.IsDBNull(3) ? null : detailReader.GetString(3),
                         targetStatus,
-                        detailReader.IsDBNull(4) ? null : detailReader.GetGuid(4),
+                        detailReader.IsDBNull(4) ? null : detailReader.GetString(4),
                         detailReader.IsDBNull(5) ? null : detailReader.GetString(5),
-                        detailReader.IsDBNull(6) ? null : detailReader.GetFieldValue<DateOnly>(6),
-                        detailReader.IsDBNull(7) ? null : detailReader.GetDateTime(7),
-                        detailReader.IsDBNull(8) ? null : detailReader.GetString(8),
-                        detailReader.IsDBNull(9) ? null : detailReader.GetString(9),
-                        detailReader.GetDateTime(10),
+                        detailReader.GetDateTime(6),
                         now);
                 }
 
@@ -464,10 +415,10 @@ public static class OperationsSellerEndpoints
     }
 
     private static OperationsSellerSummary MapToSummary(Seller s) =>
-        new(s.Id, s.ShopName, s.Phone, s.Address, s.Status, s.PackageId, s.Package?.Name,
-            s.PackageExpiresAt, s.PackageExpiresAtTs, s.ContactEmail, s.BrandTone, s.CreatedAt, s.UpdatedAt);
+        new(s.Id, s.ShopName, s.Phone, s.Address, s.Status,
+            s.ContactEmail, s.BrandTone, s.CreatedAt, s.UpdatedAt);
 
     private static OperationsSellerDetail MapToDetail(Seller s) =>
-        new(s.Id, s.ShopName, s.Phone, s.Address, s.Status, s.PackageId, s.Package?.Name,
-            s.PackageExpiresAt, s.PackageExpiresAtTs, s.ContactEmail, s.BrandTone, s.CreatedAt, s.UpdatedAt);
+        new(s.Id, s.ShopName, s.Phone, s.Address, s.Status,
+            s.ContactEmail, s.BrandTone, s.CreatedAt, s.UpdatedAt);
 }

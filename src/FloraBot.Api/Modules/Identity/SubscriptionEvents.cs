@@ -13,8 +13,7 @@ public sealed record SubscriptionPaid(
     [property: JsonPropertyName("seller_id")] Guid SellerId,
     [property: JsonPropertyName("period")] SubscriptionPeriod Period);
 public sealed record SellerPastDue(
-    [property: JsonPropertyName("seller_id")] Guid SellerId,
-    [property: JsonPropertyName("package_expires_at")] DateOnly? PackageExpiresAt);
+    [property: JsonPropertyName("seller_id")] Guid SellerId);
 
 public sealed class SubscriptionEventSubscriber(PortalNotifier notifier) : ICapSubscribe
 {
@@ -33,14 +32,10 @@ public static class SubscriptionEvents
     public static async Task PublishPastDueAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         ICapPublisher publisher, Guid sellerId, CancellationToken ct)
     {
-        await using var command = new NpgsqlCommand("SELECT package_expires_at FROM identity.sellers WHERE id=@id AND status='PAST_DUE'", connection, transaction);
+        await using var command = new NpgsqlCommand("SELECT 1 FROM identity.sellers WHERE id=@id AND status='PAST_DUE'", connection, transaction);
         command.Parameters.AddWithValue("id", sellerId);
-        SellerPastDue? message = null;
-        await using (var reader = await command.ExecuteReaderAsync(ct))
-        {
-            if (await reader.ReadAsync(ct)) message = new(sellerId, reader.IsDBNull(0) ? null : reader.GetFieldValue<DateOnly>(0));
-        }
-        if (message is not null) await publisher.PublishAsync(PastDue, message, cancellationToken: ct);
+        if (await command.ExecuteScalarAsync(ct) is not null)
+            await publisher.PublishAsync(PastDue, new SellerPastDue(sellerId), cancellationToken: ct);
     }
 
     public static async Task PublishPaidAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,

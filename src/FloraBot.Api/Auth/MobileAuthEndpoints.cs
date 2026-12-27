@@ -105,6 +105,6 @@ public static class MobileAuthEndpoints
         var expiry = DateTimeOffset.UtcNow.AddMinutes(user.Role == "CUSTOMER" ? 10 : 15);
         var access = tokens.Issue(user, seller?.Status, expires: expiry.UtcDateTime, bindCredentialVersion: true);
         return Results.Ok(new MobileSessionResponse(access, await tokens.CreateMobileRefresh(user), expiry,
-            new(user.Id, user.FullName, user.Role, user.SellerId, seller?.Status, seller?.PackageExpiresAt)));
+            new(user.Id, user.FullName, user.Role, user.SellerId, seller?.Status)));
     }
 }

@@ -10,7 +10,7 @@ namespace FloraBot.Api.Auth;
 
 public sealed record LoginRequest(string Email, string Password);
 public sealed record GoogleAuthRequest(string IdToken);
-public sealed record SessionResponse(Guid Id, string Name, string Role, Guid? SellerId, string? SellerStatus, DateOnly? PackageExpiresAt);
+public sealed record SessionResponse(Guid Id, string Name, string Role, Guid? SellerId, string? SellerStatus);
 public sealed record AuthConfigResponse(string? GoogleClientId, bool GoogleEnabled, bool RegistrationEmailEnabled);
 
 public static class AuthEndpoints
@@ -198,7 +198,7 @@ public static class AuthEndpoints
         if (!valid || user is null) return Results.Unauthorized();
         return await SignIn(user, db, tokens, http);
     }
-    private static SessionResponse Session(User user, Seller? seller) => new(user.Id, user.FullName, user.Role, user.SellerId, seller?.Status, seller?.PackageExpiresAt);
+    private static SessionResponse Session(User user, Seller? seller) => new(user.Id, user.FullName, user.Role, user.SellerId, seller?.Status);
     internal static async Task<IResult> SignIn(User user, FloraDbContext db, TokenService tokens, HttpContext http)
     {
         if (user.Role == "SELLER_STAFF" && user.SellerId is null) return Results.Unauthorized();

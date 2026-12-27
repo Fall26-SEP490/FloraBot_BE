@@ -11,8 +11,6 @@ public partial class Subscription
 
     public Guid? KioskId { get; set; }
 
-    public Guid PackageId { get; set; }
-
     public DateOnly PeriodFrom { get; set; }
 
     public DateOnly PeriodTo { get; set; }
@@ -30,8 +28,6 @@ public partial class Subscription
     public DateTime CreatedAt { get; set; }
 
     public DateTime UpdatedAt { get; set; }
-
-    public virtual SubscriptionPackage Package { get; set; } = null!;
 
     public virtual Seller Seller { get; set; } = null!;
 }

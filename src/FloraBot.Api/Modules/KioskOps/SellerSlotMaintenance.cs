@@ -436,7 +436,11 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
                 }
             }
 
-            if (!auth.Capability.IsFullyVerifiedFor(auth.Kiosk.Id, auth.Slot.RelayChannel))
+            // A real, sensor-confirmed first LOAD can commission this slot. Other actions
+            // still require an already verified capability.
+            var sensorCommissioning = action == MaintenanceAction.Load &&
+                !auth.Capability.IsFullyVerifiedFor(auth.Kiosk.Id, auth.Slot.RelayChannel);
+            if (!auth.Capability.IsFullyVerifiedFor(auth.Kiosk.Id, auth.Slot.RelayChannel) && !sensorCommissioning)
                 return Results.Problem(statusCode: 409, detail: "Ô chưa được đăng ký hoặc kích hoạt đầy đủ năng lực cảm biến cửa và hoa.");
 
             // Check no active maintenance session on slot
@@ -508,7 +512,8 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
             if (action == MaintenanceAction.Load)
             {
                 await using var presenceCmd = new NpgsqlCommand("""
-                    SELECT observed_at, received_at, states FROM kiosk_ops.flower_presence WHERE kiosk_id = @kiosk
+                    SELECT observed_at, received_at, states, door_states
+                    FROM kiosk_ops.flower_presence WHERE kiosk_id = @kiosk
                     """, connection, transaction);
                 presenceCmd.Parameters.AddWithValue("kiosk", kioskId);
                 await using var reader = await presenceCmd.ExecuteReaderAsync(ct);
@@ -518,16 +523,28 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
                 var obsAt = Convert.ToInt64(reader.GetValue(0));
                 var recAt = reader.GetDateTime(1);
                 var states = reader.GetFieldValue<int[]>(2);
+                var doorStates = reader.IsDBNull(3) ? null : reader.GetFieldValue<int[]>(3);
 
                 var obsDto = DateTimeOffset.FromUnixTimeMilliseconds(obsAt);
                 var recDto = new DateTimeOffset(recAt, TimeSpan.Zero);
-                var baselineObs = new SensorObservation(obsDto, recDto, states, true, true);
+                var baselineObs = new SensorObservation(
+                    obsDto,
+                    recDto,
+                    states,
+                    sensorCommissioning || (auth.Capability.DoorVerified && auth.Capability.PresenceVerified),
+                    sensorCommissioning || auth.Capability.Enabled);
 
                 if (!SlotMaintenancePolicy.VerifyTelemetryFreshness(baselineObs, auth.Slot.RelayChannel, now, out var telDenial))
                     return Results.Problem(statusCode: 409, detail: "Tín hiệu cảm biến chưa đạt chuẩn độ mới hoặc bị lỗi: " + telDenial);
 
                 if (states[auth.Slot.RelayChannel] != 0)
                     return Results.Problem(statusCode: 409, detail: "Cần tín hiệu cảm biến xác nhận ô đang trống và ổn định trước khi mở nạp.");
+
+                if (sensorCommissioning &&
+                    (doorStates is null || auth.Slot.RelayChannel >= doorStates.Length ||
+                     doorStates[auth.Slot.RelayChannel] != 1))
+                    return Results.Problem(statusCode: 409,
+                        detail: "Cần tín hiệu IoT xác nhận cửa đang đóng trước lần nạp đầu tiên để tự xác minh cảm biến.");
             }
 
             var context = new SlotMaintenanceContext(
@@ -551,8 +568,8 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
                 KioskOnline: auth.Kiosk.Status == "ONLINE",
                 LastHeartbeatAt: auth.Kiosk.LastHeartbeatAt.HasValue ? new DateTimeOffset(auth.Kiosk.LastHeartbeatAt.Value, TimeSpan.Zero) : null,
                 RelayChannel: auth.Slot.RelayChannel,
-                SensorCapabilityEnabled: auth.Capability.Enabled,
-                SensorInstalled: auth.Capability.DoorVerified && auth.Capability.PresenceVerified,
+                SensorCapabilityEnabled: sensorCommissioning || auth.Capability.Enabled,
+                SensorInstalled: sensorCommissioning || (auth.Capability.DoorVerified && auth.Capability.PresenceVerified),
                 SupportsManualRetry: auth.Capability.SupportsManualRetry,
                 IsActorActive: auth.Actor.Status == "ACTIVE",
                 IsShopActive: isShopAuthorized,
@@ -599,11 +616,11 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
                 INSERT INTO kiosk_ops.slot_maintenance_sessions(
                     id, kiosk_id, slot_id, seller_id, actor_id, action, stage, intended_stage, substate,
                     previous_slot_status, old_bouquet_id, new_product_id, reason, phase_started_at,
-                    expires_at, current_cmd_id, inspection_open_count, row_version
+                    expires_at, current_cmd_id, inspection_open_count, row_version, sensor_commissioning
                 ) VALUES (
                     @id, @kiosk, @slot, @seller, @actor, @action, @stage, @intendedStage, 'Initial',
                     @previousStatus, @oldBouquet, @newProduct, @reason, CURRENT_TIMESTAMP,
-                    @expiresAt, @cmdId, 0, 1
+                    @expiresAt, @cmdId, 0, 1, @sensorCommissioning
                 )
                 """, connection, transaction))
             {
@@ -621,6 +638,7 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
                 insertSession.Parameters.AddWithValue("reason", reasonTrim);
                 insertSession.Parameters.AddWithValue("expiresAt", expiresAt15.UtcDateTime);
                 insertSession.Parameters.AddWithValue("cmdId", cmdId);
+                insertSession.Parameters.AddWithValue("sensorCommissioning", sensorCommissioning);
                 await insertSession.ExecuteNonQueryAsync(ct);
             }
 
@@ -643,7 +661,8 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
             var watermark = await TransactionChanges.WatermarkAsync(connection, transaction, ct);
             await using (var audit = new NpgsqlCommand("""
                 SELECT flow.audit(@actor, 'SLOT_MAINTENANCE_STARTED', 'slots', @slot,
-                    jsonb_build_object('sessionId', @id, 'action', @action, 'cmdId', @cmdId, 'previousStatus', @previousStatus));
+                    jsonb_build_object('sessionId', @id, 'action', @action, 'cmdId', @cmdId,
+                        'previousStatus', @previousStatus, 'sensorCommissioning', @sensorCommissioning));
                 """, connection, transaction))
             {
                 audit.Parameters.AddWithValue("actor", actorId);
@@ -652,6 +671,7 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
                 audit.Parameters.AddWithValue("action", actionUpper);
                 audit.Parameters.AddWithValue("cmdId", cmdId);
                 audit.Parameters.AddWithValue("previousStatus", auth.Slot.Status);
+                audit.Parameters.AddWithValue("sensorCommissioning", sensorCommissioning);
                 await audit.ExecuteNonQueryAsync(ct);
             }
 
@@ -982,8 +1002,10 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
                 now.UtcDateTime - auth.Kiosk.LastHeartbeatAt.Value > TimeSpan.FromSeconds(SlotMaintenancePolicy.TelemetryFreshnessSeconds))
                 return Results.Problem(statusCode: 409, detail: "Kiosk đang offline hoặc mất tín hiệu.");
 
-            // Recheck capability registration and mapping
-            if (!auth.Capability.IsFullyVerifiedFor(auth.Kiosk.Id, auth.Slot.RelayChannel))
+            // A commissioning session may continue its real sensor test without an
+            // existing capability row; every other session remains fail-closed.
+            var sensorCommissioning = await IsSensorCommissioningSessionAsync(connection, transaction, s.Id, ct);
+            if (!auth.Capability.IsFullyVerifiedFor(auth.Kiosk.Id, auth.Slot.RelayChannel) && !sensorCommissioning)
                 return Results.Problem(statusCode: 409, detail: "Năng lực cảm biến ô không hợp lệ hoặc bị thay đổi cấu hình.");
 
             // Slot must be LOCKED, zone WALK_IN, no holds, no active orders
@@ -1444,6 +1466,16 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
             after.CurrentCmdId, after.ExpiresAt, after.InspectionReason == "SessionExpired");
     }
 
+    private static async Task<bool> IsSensorCommissioningSessionAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, Guid sessionId, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT sensor_commissioning FROM kiosk_ops.slot_maintenance_sessions WHERE id = @id",
+            connection, transaction);
+        command.Parameters.AddWithValue("id", sessionId);
+        return await command.ExecuteScalarAsync(ct) is true;
+    }
+
     private async Task<SlotMaintenanceSessionResponse> SyncSessionInternalAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
@@ -1455,6 +1487,8 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
 
         if (s.Stage is "Completed" or "Recovered")
             return ToResponse(s);
+
+        var sensorCommissioning = await IsSensorCommissioningSessionAsync(connection, transaction, s.Id, ct);
 
         var isShopAuthorized = auth.Seller.CanMaintain(s.Action == "REMOVE");
 
@@ -1495,7 +1529,7 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
         }
 
         // Recheck capability registration and mapping
-        if (!auth.Capability.IsFullyVerifiedFor(auth.Kiosk.Id, auth.Slot.RelayChannel))
+        if (!auth.Capability.IsFullyVerifiedFor(auth.Kiosk.Id, auth.Slot.RelayChannel) && !sensorCommissioning)
         {
             if (s.Stage != "NeedsInspection")
             {
@@ -1703,8 +1737,8 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
 
         var observation = new SensorObservation(
             obsDto, recDto, states,
-            Installed: auth.Capability.DoorVerified && auth.Capability.PresenceVerified,
-            CapabilityEnabled: auth.Capability.Enabled);
+            Installed: sensorCommissioning || (auth.Capability.DoorVerified && auth.Capability.PresenceVerified),
+            CapabilityEnabled: sensorCommissioning || auth.Capability.Enabled);
 
         var cycle = new DoorCycleEvidence(phaseStartedDto, doorOpenedDto, doorClosedDto, IsClosed: true);
 
@@ -1795,6 +1829,44 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
                 stockCall.Parameters.AddWithValue("actor", s.ActorId);
                 stockCall.Parameters.AddWithValue("qr", qr);
                 finalBouquetId = (Guid)(await stockCall.ExecuteScalarAsync(ct))!;
+            }
+
+            if (sensorCommissioning && actionEnum == MaintenanceAction.Load)
+            {
+                await using var enroll = new NpgsqlCommand("""
+                    INSERT INTO kiosk_ops.slot_sensor_capabilities(
+                        slot_id, kiosk_id, relay_channel, enabled, door_verified, presence_verified,
+                        supports_manual_retry, enrolled_by, enrolled_at, updated_at
+                    ) VALUES (@slot, @kiosk, @relay, true, true, true, false, @actor, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                    ON CONFLICT (slot_id) DO UPDATE SET
+                        kiosk_id = excluded.kiosk_id,
+                        relay_channel = excluded.relay_channel,
+                        enabled = true,
+                        door_verified = true,
+                        presence_verified = true,
+                        supports_manual_retry = false,
+                        manual_retry_hardware_id = NULL,
+                        updated_at = CURRENT_TIMESTAMP
+                    """, connection, transaction);
+                enroll.Parameters.AddWithValue("slot", s.SlotId);
+                enroll.Parameters.AddWithValue("kiosk", s.KioskId);
+                enroll.Parameters.AddWithValue("relay", auth.Slot.RelayChannel);
+                enroll.Parameters.AddWithValue("actor", s.ActorId);
+                await enroll.ExecuteNonQueryAsync(ct);
+
+                await using var auditEnrollment = new NpgsqlCommand("""
+                    SELECT flow.audit(@actor, 'SLOT_SENSOR_CAPABILITY_AUTO_VERIFIED', 'slots', @slot,
+                        jsonb_build_object('sessionId', @session, 'relayChannel', @relay,
+                            'observedAt', @observedAt, 'doorOpenedAt', @doorOpenedAt, 'doorClosedAt', @doorClosedAt));
+                    """, connection, transaction);
+                auditEnrollment.Parameters.AddWithValue("actor", s.ActorId);
+                auditEnrollment.Parameters.AddWithValue("slot", s.SlotId);
+                auditEnrollment.Parameters.AddWithValue("session", s.Id);
+                auditEnrollment.Parameters.AddWithValue("relay", auth.Slot.RelayChannel);
+                auditEnrollment.Parameters.AddWithValue("observedAt", obsAtMs);
+                auditEnrollment.Parameters.AddWithValue("doorOpenedAt", doorOpenedAt.Value);
+                auditEnrollment.Parameters.AddWithValue("doorClosedAt", doorClosedAt.Value);
+                await auditEnrollment.ExecuteNonQueryAsync(ct);
             }
 
             await using var completeCmd = new NpgsqlCommand("""

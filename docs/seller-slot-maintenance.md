@@ -6,7 +6,7 @@ Quy trình tự phục vụ dành cho Seller sở hữu kiosk để nạp hoa m�
 
 - **Quyền hạn**: Seller sở hữu kiosk và ô tủ, có tài khoản hoạt động (`role = 'SELLER'`, `status = 'ACTIVE'`). Đối với thao tác thu hồi hoa (`REMOVE`), cho phép shop ở trạng thái `ACTIVE` hoặc `PAST_DUE` thực hiện miễn là người thực hiện (`actor`) có tài khoản hoạt động (`ACTIVE`) và ô vẫn đang được phân công hoạt động cho shop (`assignment_active = true`). Các thao tác `LOAD` và `REPLACE` (bao gồm mở nạp `open-next`) chỉ cho phép khi shop có trạng thái `ACTIVE` và còn hạn thuê ô.
 - **Phân loại vùng**: Chỉ áp dụng cho ô vùng `WALK_IN`.
-- **Cảm biến giám sát**: Ô phải được kích hoạt đầy đủ năng lực cảm biến cửa và cảm biến hoa LM393 trong `kiosk_ops.slot_sensor_capabilities` (`enabled = true`, `door_verified = true`, `presence_verified = true`). Khi đã bật giám sát, các luồng nạp/thu hồi trực tiếp cũ bị chặn (409 Conflict) và bắt buộc dùng phiên bảo trì.
+- **Cảm biến giám sát**: Ô đã xác minh dùng `kiosk_ops.slot_sensor_capabilities` (`enabled = true`, `door_verified = true`, `presence_verified = true`) và phiên bảo trì. Nếu ô chưa xác minh, BE cho phép bắt đầu phiên `LOAD` đầu tiên; BE xác nhận telemetry đã ký, baseline ô trống/cửa đóng, chu kỳ cửa mở-đóng và telemetry hoa sau khi đóng. Chỉ khi chuỗi tín hiệu đó thành công, BE mới tự bật năng lực cảm biến.
 - **Thử lại lệnh mở cửa (Manual Retry)**: API chỉ cho phép gửi lệnh thử lại qua MQTT sau khi Admin xác minh phần cứng và bật tính năng cho ô. Mặc định `supports_manual_retry = false`, API trả `retryAfterSeconds: null`.
 - **Bảo vệ đơn hàng & Giữ chỗ**: Chặn khi ô đang có đơn hàng chưa hoàn tất (`AWAITING_PAYMENT`, `PAID`, `DISPENSING`, `COMPLETED`, `DISPUTED`), có `hold_order_id`, hoặc có lệnh mở cửa đang hiệu lực. Các đơn hàng COMPLETED trong quá khứ của các bó hoa cũ không chặn nạp hoa mới.
 - **Thứ tự khóa (Lock ordering)**: Mọi thao tác đều thực hiện theo thứ tự khóa thống nhất: `kiosk SHARE -> slot UPDATE -> session FOR UPDATE -> actor/seller/assignment SHARE` với `lock_timeout = 5s` để chống deadlock.
@@ -91,7 +91,15 @@ Content-Type: application/json
 ```
 - Chuyển phiên sang `NeedsInspection` để nhân viên hoặc kỹ thuật viên kiểm tra xử lý, ô tiếp tục được giữ `LOCKED`.
 
-### 2.7 Quản trị: Cấu hình năng lực cảm biến (Admin)
+### 2.7 Xác minh cảm biến trong lần nạp đầu tiên
+
+- Client bắt đầu `LOAD` bằng `POST /api/me/kiosks/{kioskId}/slots/{slotId}/maintenance-sessions` như bình thường; không cần gọi API cấu hình cảm biến trước.
+- BE yêu cầu telemetry IoT mới, trạng thái hoa trống ổn định và cửa đóng trước khi mở ô. Thiết bị phải gửi door telemetry v2 để BE đối chiếu cửa mở và đóng thật.
+- Sau khi seller đặt hoa và đóng cửa, BE yêu cầu telemetry mới xác nhận hoa hiện diện. Nếu đủ điều kiện, giao dịch nạp hoa và bật cấu hình cảm biến được commit cùng nhau; nếu không, không ghi nhận cấu hình và phiên cần kiểm tra.
+- Sau lần đầu thành công, các lần nạp, thu hồi và thay hoa tiếp tục đi qua phiên bảo trì đã giám sát.
+- Endpoint cấu hình cảm biến seller hiện vẫn được giữ cho tương thích với client đang dùng. Luồng mới không cần endpoint đó để xác minh lần nạp đầu.
+
+### 2.8 Quản trị: Cấu hình năng lực cảm biến (Admin)
 ```http
 PUT /api/admin/kiosks/{kioskId}/slots/{slotId}/sensor-capabilities
 Content-Type: application/json
@@ -103,7 +111,7 @@ Content-Type: application/json
   "presenceVerified": true
 }
 ```
-- Admin xác nhận kênh relay (0..3) đã gắn cảm biến cửa và cảm biến hoa LM393.
+- Endpoint Admin hiện có vẫn phục vụ kiểm tra hoặc điều chỉnh vận hành. Lần đầu seller nạp hoa không cần dùng endpoint này.
 
 ## Thử lại khi khóa chưa nhả
 
