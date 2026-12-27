@@ -19,8 +19,13 @@ internal sealed class MaintenanceAccessStore(byte[] key)
     private const int MaximumAttempts = 5;
 
     public async Task<MaintenanceAccessIssued> IssueAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, MaintenanceAccessBinding binding, CancellationToken ct)
+        NpgsqlConnection connection, NpgsqlTransaction transaction, MaintenanceAccessBinding binding,
+        CancellationToken ct, TimeSpan? lifetime = null)
     {
+        var validFor = lifetime ?? TimeSpan.FromMinutes(2);
+        if (validFor <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(lifetime), "The access challenge lifetime must be positive.");
+
         await using var command = new NpgsqlCommand("""
             SELECT pg_advisory_xact_lock(hashtextextended(@scope, 0));
             UPDATE kiosk_ops.maintenance_access_challenges SET consumed_at = CURRENT_TIMESTAMP
@@ -29,7 +34,7 @@ internal sealed class MaintenanceAccessStore(byte[] key)
             INSERT INTO kiosk_ops.maintenance_access_challenges
                 (id, kiosk_id, slot_id, seller_id, actor_id, actor_role, task_id, operation, payload, digest, expires_at)
             VALUES (@id, @kiosk, @slot, @seller, @actor, @role, @task, @operation, @payload, @digest,
-                CURRENT_TIMESTAMP + INTERVAL '2 minutes')
+                CURRENT_TIMESTAMP + @lifetime)
             RETURNING expires_at
             """, connection, transaction);
         var id = Guid.CreateVersion7();
@@ -45,6 +50,7 @@ internal sealed class MaintenanceAccessStore(byte[] key)
         command.Parameters.AddWithValue("operation", binding.Operation);
         command.Parameters.AddWithValue("payload", NpgsqlDbType.Jsonb, binding.Payload);
         command.Parameters.AddWithValue("digest", Digest(id, code));
+        command.Parameters.AddWithValue("lifetime", NpgsqlDbType.Interval, validFor);
         await using var reader = await command.ExecuteReaderAsync(ct);
         do
         {

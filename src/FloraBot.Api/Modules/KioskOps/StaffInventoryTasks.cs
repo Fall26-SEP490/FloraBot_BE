@@ -158,7 +158,8 @@ internal static class StaffInventoryTasks
             scope.Action, scope.ExpectedBouquetId, scope.ProductId,
             input.Operation == "OPEN_FOR_CHECK" ? input.Reason : scope.Instructions);
         var code = await store.IssueAsync(connection, transaction, new(scope.KioskId, scope.SlotId, sellerId,
-            actorId, "SELLER_STAFF", taskId, input.Operation, JsonSerializer.Serialize(request)), ct);
+            actorId, "SELLER_STAFF", taskId, input.Operation, JsonSerializer.Serialize(request)), ct,
+            TimeSpan.FromHours(5));
         await transaction.CommitAsync(ct);
         return Results.Ok(code);
     }
