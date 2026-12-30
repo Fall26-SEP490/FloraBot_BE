@@ -7,7 +7,7 @@ Quy trình tự phục vụ dành cho Seller sở hữu kiosk để nạp hoa m�
 - **Quyền hạn**: Seller sở hữu kiosk và ô tủ, có tài khoản hoạt động (`role = 'SELLER'`, `status = 'ACTIVE'`). Đối với thao tác thu hồi hoa (`REMOVE`), cho phép shop ở trạng thái `ACTIVE` hoặc `PAST_DUE` thực hiện miễn là người thực hiện (`actor`) có tài khoản hoạt động (`ACTIVE`) và ô vẫn đang được phân công hoạt động cho shop (`assignment_active = true`). Các thao tác `LOAD` và `REPLACE` (bao gồm mở nạp `open-next`) chỉ cho phép khi shop có trạng thái `ACTIVE` và còn hạn thuê ô.
 - **Phân loại vùng**: Chỉ áp dụng cho ô vùng `WALK_IN`.
 - **Cảm biến giám sát**: Ô đã xác minh dùng `kiosk_ops.slot_sensor_capabilities` (`enabled = true`, `door_verified = true`, `presence_verified = true`) và phiên bảo trì. Nếu ô chưa xác minh, BE cho phép bắt đầu phiên `LOAD` đầu tiên; BE xác nhận telemetry đã ký, baseline ô trống/cửa đóng, chu kỳ cửa mở-đóng và telemetry hoa sau khi đóng. Chỉ khi chuỗi tín hiệu đó thành công, BE mới tự bật năng lực cảm biến.
-- **Thử lại lệnh mở cửa (Manual Retry)**: API chỉ cho phép gửi lệnh thử lại qua MQTT sau khi Admin xác minh phần cứng và bật tính năng cho ô. Mặc định `supports_manual_retry = false`, API trả `retryAfterSeconds: null`.
+- **Thử lại lệnh mở cửa**. BE mở quyền cho seller theo từng lệnh khi ACK của ESP32 xác nhận firmware hỗ trợ. Quyền theo cấu hình Admin vẫn áp dụng cho thiết bị đã được cấp quyền trước đó.
 - **Bảo vệ đơn hàng & Giữ chỗ**: Chặn khi ô đang có đơn hàng chưa hoàn tất (`AWAITING_PAYMENT`, `PAID`, `DISPENSING`, `COMPLETED`, `DISPUTED`), có `hold_order_id`, hoặc có lệnh mở cửa đang hiệu lực. Các đơn hàng COMPLETED trong quá khứ của các bó hoa cũ không chặn nạp hoa mới.
 - **Thứ tự khóa (Lock ordering)**: Mọi thao tác đều thực hiện theo thứ tự khóa thống nhất: `kiosk SHARE -> slot UPDATE -> session FOR UPDATE -> actor/seller/assignment SHARE` với `lock_timeout = 5s` để chống deadlock.
 - **Trạng thái ô**:
@@ -115,10 +115,12 @@ Content-Type: application/json
 
 ## Thử lại khi khóa chưa nhả
 
-Admin bật riêng từng ô qua `PUT /api/admin/kiosks/{kioskId}/slots/{slotId}/manual-unlock-retry` với `{"enabled":true,"firmwareVerified":true}` sau khi xác nhận phiên bản firmware, cảm biến cửa và đúng bộ điều khiển. Gửi `{"enabled":false}` để tắt. Quyền mặc định tắt và được gắn với mã phần cứng đã xác minh.
+Firmware mới gửi thêm bằng chứng hỗ trợ thử lại trong ACK của lệnh gốc. BE xác minh theo mã bo, lệnh, ô và kênh relay. Nút hiện cho chủ shop khi lệnh còn hạn, tủ báo cửa vẫn đóng, và đủ thời gian chờ. Lần nạp đầu cũng có thể thử lại nếu tín hiệu ô trống và cửa đóng vẫn còn mới. Áp dụng migration `20261229_1000_seller_verified_unlock_retry.sql` trước khi triển khai BE.
+
+Quyền thử lại của khách tại kiosk vẫn do Admin quản lý theo từng ô qua `PUT /api/admin/kiosks/{kioskId}/slots/{slotId}/manual-unlock-retry`. Admin có thể cấp quyền sau khi kiểm tra firmware, cảm biến cửa và đúng bo. Quyền này cũng hỗ trợ seller sử dụng firmware cũ đã được xác minh.
 
 - Seller gọi `POST /api/me/kiosks/{kioskId}/slots/{slotId}/maintenance-sessions/{sessionId}/retry-unlock` (hỗ trợ cả shop `PAST_DUE` khi ở pha `AwaitRemoval` của phiên `REMOVE` còn hiệu lực phân công ô).
 - Khách tại kiosk gọi `POST /api/kiosks/{kioskId}/pickup/orders/{orderId}/commands/{cmdId}/retry-unlock`. Thành viên cần phiên đăng nhập tại đúng kiosk và sở hữu đơn. Khách vãng lai cần thông tin xác thực kiosk và mã biên nhận walk-in.
 - Gửi `{"requestId":"<uuid>"}` và thêm `trackingToken` cho khách vãng lai. Dùng lại cùng UUID khi gửi lại yêu cầu HTTP. API trả `PENDING` khi đã xếp hàng. Kết quả này xác nhận yêu cầu đã lưu. Sự kiện `OPENED` mới xác nhận cửa đã mở.
 - BE cho phép một yêu cầu thử lại sau ít nhất 31 giây tính từ ACK đã xác thực. Đây là khoảng đệm cho chu kỳ chờ 30 giây của ESP32. Nếu còn phải chờ, API trả `409` kèm `Retry-After`. Lệnh hết hạn theo cửa sổ của lệnh gốc, phiên bảo trì hoặc giữ hàng, lấy mốc sớm nhất.
-- Tính năng dùng cảm biến cửa đã xác minh. Seller nạp hoặc thay hoa cần thêm cảm biến vật thể. Khi cửa đã mở và đóng nhưng cảm biến vật thể vẫn báo sai kỳ vọng, seller dùng `open-for-check` để bắt đầu chu kỳ kiểm tra riêng.
+- Nếu cửa đã mở rồi đóng và cảm biến vật thể báo sai kỳ vọng, seller dùng `OPEN_FOR_CHECK` khi phiên cho phép để bắt đầu chu kỳ kiểm tra riêng.

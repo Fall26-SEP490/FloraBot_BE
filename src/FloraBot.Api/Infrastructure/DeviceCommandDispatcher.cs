@@ -32,7 +32,7 @@ public sealed class DeviceCommandDispatcher(NpgsqlDataSource data, ICapPublisher
                 JOIN identity.users u ON u.id=sms.actor_id
                 JOIN identity.sellers sel ON sel.id=sms.seller_id
                 JOIN kiosk_ops.slot_assignments sa ON sa.slot_id=sms.slot_id AND sa.seller_id=sms.seller_id AND sa.status='ACTIVE'
-                JOIN kiosk_ops.slot_sensor_capabilities cap ON cap.slot_id=sms.slot_id AND cap.kiosk_id=s.kiosk_id AND cap.relay_channel=s.relay_channel
+                LEFT JOIN kiosk_ops.slot_sensor_capabilities cap ON cap.slot_id=sms.slot_id AND cap.kiosk_id=s.kiosk_id AND cap.relay_channel=s.relay_channel
                 WHERE sms.current_cmd_id=t.cmd_id AND sms.slot_id=s.id AND sms.kiosk_id=k.id
                   AND t.issued_to_user_id=sms.actor_id
                   AND (u.role='SELLER' OR (u.role='SELLER_STAFF' AND EXISTS (
@@ -46,7 +46,12 @@ public sealed class DeviceCommandDispatcher(NpgsqlDataSource data, ICapPublisher
                        OR (sel.status='PAST_DUE' AND sms.action='REMOVE' AND sms.intended_stage='AwaitRemoval'))
                   AND k.seller_id=sms.seller_id AND s.current_seller_id=sms.seller_id
                   AND s.status='LOCKED' AND s.hold_order_id IS NULL AND s.hold_until IS NULL
-                  AND cap.enabled=true AND cap.door_verified=true AND cap.presence_verified=true
+                  -- First LOAD proves the sensors through this door cycle. The server
+                  -- marks that session only after checking fresh empty/closed telemetry.
+                  AND ((cap.enabled AND cap.door_verified AND cap.presence_verified)
+                       OR (sms.sensor_commissioning AND sms.action='LOAD' AND s.zone='WALK_IN'
+                           AND sms.intended_stage='AwaitLoading' AND sms.stage IN ('AwaitLoading','NeedsInspection')
+                           AND sms.previous_slot_status='RENTED_EMPTY' AND s.bouquet_id IS NULL))
                   AND sms.stage IN ('AwaitRemoval','AwaitLoading','NeedsInspection') AND sms.expires_at>CURRENT_TIMESTAMP
                   AND flow.quality_task_live(sms.id)
                   AND (sms.intended_stage<>'AwaitLoading' OR flow.slot_sellable(s.id, sms.seller_id))

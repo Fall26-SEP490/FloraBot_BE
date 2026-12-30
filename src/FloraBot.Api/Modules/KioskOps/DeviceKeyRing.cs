@@ -92,6 +92,10 @@ public sealed class DeviceKeyRing
     public bool Verify(SignedDeviceEvent message, string hardware, DateTimeOffset now) =>
         keys.TryGetValue(hardware, out var key) && DeviceProtocol.Verify(message, hardware, key, now);
 
+    public bool VerifyRetryCapability(SignedDeviceEvent message, string hardware) =>
+        message.HardwareId == hardware && keys.TryGetValue(hardware, out var key) &&
+        DeviceProtocol.VerifyRetryCapability(message, key);
+
     public bool Verify(SignedFlowerPresence message, string hardware, DateTimeOffset now) =>
         keys.TryGetValue(hardware, out var key) && FlowerPresenceProtocol.Verify(message, hardware, key, now);
 

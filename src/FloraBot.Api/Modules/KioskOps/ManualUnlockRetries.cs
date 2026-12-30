@@ -73,8 +73,8 @@ public sealed class ManualUnlockRetryService(NpgsqlDataSource data, ICapPublishe
                 relay_channel_snapshot,
                 slot_id_snapshot,
                 is_snapshots_matching,
-                is_shared_cap_valid,
-                is_seller_cap_full,
+                is_shared_cap_valid OR verified_retry.allowed,
+                is_seller_cap_full OR verified_retry.allowed,
                 is_seller_state_valid,
                 is_customer_state_valid,
                 ack_occurred_at,
@@ -89,7 +89,11 @@ public sealed class ManualUnlockRetryService(NpgsqlDataSource data, ICapPublishe
                 @sessionId,
                 @guestTrackingToken,
                 @skipLocked
-            )
+            ) AS candidate
+            CROSS JOIN LATERAL (
+                SELECT CASE WHEN @actorKind = 'SELLER' AND candidate.is_seller_state_valid
+                    THEN flow.seller_verified_unlock_retry(candidate.cmd_id) ELSE false END AS allowed
+            ) AS verified_retry
             """, connection, transaction);
 
         command.Parameters.AddWithValue("actorKind", actorKind);

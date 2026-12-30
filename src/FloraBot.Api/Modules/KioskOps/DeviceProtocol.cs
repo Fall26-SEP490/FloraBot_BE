@@ -23,7 +23,9 @@ public sealed record SignedDeviceEvent(
     [property: JsonPropertyName("cmd_id")] Guid CommandId,
     [property: JsonPropertyName("event")] string Event,
     [property: JsonPropertyName("occurred_at")] long OccurredAt,
-    [property: JsonPropertyName("signature")] string Signature);
+    [property: JsonPropertyName("signature")] string Signature,
+    [property: JsonPropertyName("retry_capability_signature"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? RetryCapabilitySignature = null);
 
 public static class DeviceProtocol
 {
@@ -51,6 +53,10 @@ public static class DeviceProtocol
         Valid(message) && message.HardwareId == hardware
         && message.OccurredAt >= now.ToUnixTimeSeconds() - 120 && message.OccurredAt <= now.ToUnixTimeSeconds() + 5
         && Verify(Canonical(message), message.Signature, key);
+
+    public static bool VerifyRetryCapability(SignedDeviceEvent message, byte[] key) =>
+        message.Event == "ACK" &&
+        Verify("florabot.retry-capability.v1\n" + Canonical(message), message.RetryCapabilitySignature, key);
 
     private static bool Valid(UnlockCommand c) => c.Version == 1 && ValidHardwareId(c.HardwareId)
         && c.CommandId != Guid.Empty && c.SlotId != Guid.Empty && c.RelayChannel is >= 0 and <= 63

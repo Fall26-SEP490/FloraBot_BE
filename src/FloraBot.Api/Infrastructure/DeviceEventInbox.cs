@@ -17,7 +17,8 @@ public sealed class DeviceEventInbox(NpgsqlDataSource data, ICapPublisher publis
     public async Task<DeviceReceipt> ReceiveAsync(string hardware, SignedDeviceEvent message, CancellationToken ct)
     {
         if (!keys.Verify(message, hardware, DateTimeOffset.UtcNow)) return DeviceReceipt.Rejected;
-        var hash = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(message)));
+        var hash = Convert.ToHexStringLower(SHA256.HashData(
+            JsonSerializer.SerializeToUtf8Bytes(message with { RetryCapabilitySignature = null })));
         await using var connection = await data.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
         await using var identity = new NpgsqlCommand("""
@@ -29,13 +30,15 @@ public sealed class DeviceEventInbox(NpgsqlDataSource data, ICapPublisher publis
         identity.Parameters.AddWithValue("cmd", message.CommandId);
         if (await identity.ExecuteScalarAsync(ct) is not Guid kiosk) return DeviceReceipt.Rejected;
         await using var insert = new NpgsqlCommand("""
-            INSERT INTO kiosk_ops.mqtt_inbox(event_id,kiosk_id,cmd_id,event,payload_hash,occurred_at)
-            VALUES(@id,@kiosk,@cmd,@event,@hash,@at) ON CONFLICT (event_id) DO NOTHING
+            INSERT INTO kiosk_ops.mqtt_inbox(event_id,kiosk_id,cmd_id,event,payload_hash,occurred_at,retry_capable_hardware_id)
+            VALUES(@id,@kiosk,@cmd,@event,@hash,@at,@retryHardware) ON CONFLICT (event_id) DO NOTHING
             """, connection, transaction);
         insert.Parameters.AddWithValue("id", message.EventId); insert.Parameters.AddWithValue("kiosk", kiosk);
         insert.Parameters.AddWithValue("cmd", NpgsqlDbType.Uuid, message.Event == "HEARTBEAT" ? DBNull.Value : message.CommandId);
         insert.Parameters.AddWithValue("event", message.Event); insert.Parameters.AddWithValue("hash", hash);
         insert.Parameters.AddWithValue("at", DateTimeOffset.FromUnixTimeSeconds(message.OccurredAt).UtcDateTime);
+        insert.Parameters.AddWithValue("retryHardware", NpgsqlDbType.Text,
+            keys.VerifyRetryCapability(message, hardware) ? hardware : DBNull.Value);
         var created = await insert.ExecuteNonQueryAsync(ct) == 1;
         if (!created)
         {

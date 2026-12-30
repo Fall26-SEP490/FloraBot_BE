@@ -438,7 +438,7 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
 
             // A real, sensor-confirmed first LOAD can commission this slot. Other actions
             // still require an already verified capability.
-            var sensorCommissioning = action == MaintenanceAction.Load &&
+            var sensorCommissioning = auth.Slot.Zone == "WALK_IN" && action == MaintenanceAction.Load &&
                 !auth.Capability.IsFullyVerifiedFor(auth.Kiosk.Id, auth.Slot.RelayChannel);
             if (!auth.Capability.IsFullyVerifiedFor(auth.Kiosk.Id, auth.Slot.RelayChannel) && !sensorCommissioning)
                 return Results.Problem(statusCode: 409, detail: "Ô chưa được đăng ký hoặc kích hoạt đầy đủ năng lực cảm biến cửa và hoa.");

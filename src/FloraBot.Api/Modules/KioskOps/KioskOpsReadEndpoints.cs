@@ -54,15 +54,30 @@ public static class KioskOpsReadEndpoints
             slots = slots.Take(paging.PageSize).ToList();
             var sensorCapabilities = new Dictionary<Guid, (bool Enabled, bool Ready, bool ManualRetry)>();
             await using (var sensorCmd = new NpgsqlCommand("""
-                SELECT c.slot_id, c.enabled, c.door_verified, c.presence_verified,
-                       c.supports_manual_retry, c.relay_channel = s.relay_channel
-                FROM kiosk_ops.slot_sensor_capabilities c
-                JOIN kiosk_ops.slots s ON s.id = c.slot_id AND s.kiosk_id = c.kiosk_id
-                WHERE c.kiosk_id = @kiosk
+                SELECT s.id, COALESCE(c.enabled, false), COALESCE(c.door_verified, false),
+                       COALESCE(c.presence_verified, false),
+                       COALESCE(c.enabled AND c.supports_manual_retry AND c.manual_retry_hardware_id = k.hardware_id
+                           AND c.relay_channel = s.relay_channel, false)
+                       OR EXISTS (
+                           SELECT 1 FROM kiosk_ops.slot_maintenance_sessions m
+                           WHERE m.slot_id = s.id AND m.kiosk_id = k.id AND m.actor_id = @actor
+                             AND m.seller_id = @seller AND m.stage IN ('AwaitLoading', 'AwaitRemoval')
+                             AND flow.seller_verified_unlock_retry(m.current_cmd_id)
+                             AND NOT EXISTS (SELECT 1 FROM kiosk_ops.manual_unlock_retries r
+                                 WHERE r.parent_cmd_id = m.current_cmd_id)
+                       ),
+                       COALESCE(c.relay_channel = s.relay_channel, false)
+                FROM kiosk_ops.slots s
+                JOIN kiosk_ops.kiosks k ON k.id = s.kiosk_id
+                LEFT JOIN kiosk_ops.slot_sensor_capabilities c ON c.slot_id = s.id AND c.kiosk_id = s.kiosk_id
+                WHERE s.kiosk_id = @kiosk
                 """, (NpgsqlConnection)db.Database.GetDbConnection(),
                 (NpgsqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction()))
             {
                 sensorCmd.Parameters.AddWithValue("kiosk", kioskId);
+                sensorCmd.Parameters.AddWithValue("seller", sellerId);
+                sensorCmd.Parameters.AddWithValue("actor", Guid.TryParse(http.User.FindFirstValue("sub"), out var actorId)
+                    && http.User.IsInRole("SELLER") ? actorId : Guid.Empty);
                 await using var sensorRows = await sensorCmd.ExecuteReaderAsync(ct);
                 while (await sensorRows.ReadAsync(ct))
                 {
@@ -70,7 +85,7 @@ public static class KioskOpsReadEndpoints
                     sensorCapabilities[sensorRows.GetGuid(0)] =
                         (enabled, enabled && sensorRows.GetBoolean(2) && sensorRows.GetBoolean(3)
                             && sensorRows.GetBoolean(5),
-                            enabled && sensorRows.GetBoolean(4));
+                            sensorRows.GetBoolean(4));
                 }
             }
             var inventoryTasks = await SlotInventoryAssignments.ReadAsync(

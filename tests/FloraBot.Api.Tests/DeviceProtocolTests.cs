@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using FloraBot.Api.Modules.KioskOps;
 
 namespace FloraBot.Api.Tests;
@@ -9,6 +11,23 @@ public sealed class DeviceProtocolTests
     private static UnlockCommand Command => new(1, "ESP32-A1B2C3",
         Guid.Parse("11111111-1111-1111-1111-111111111111"), Guid.Parse("22222222-2222-2222-2222-222222222222"),
         7, "CUSTOMER_PICKUP", 1800000000, 1800000060, "");
+
+    [Fact]
+    public void RetryCapabilityRequiresProofForThisAck()
+    {
+        var ack = DeviceProtocol.Sign(new SignedDeviceEvent(1, Command.HardwareId,
+            Guid.Parse("33333333-3333-3333-3333-333333333333"), Command.CommandId,
+            "ACK", 1800000001, ""), Key);
+        var proof = Convert.ToHexString(HMACSHA256.HashData(Key, Encoding.ASCII.GetBytes(
+            $"florabot.retry-capability.v1\nflorabot.event.v1\n{ack.HardwareId}\n{ack.EventId:D}\n{ack.CommandId:D}\nACK\n1800000001")));
+        Assert.False(DeviceProtocol.VerifyRetryCapability(ack, Key));
+        Assert.False(DeviceProtocol.VerifyRetryCapability(ack with { RetryCapabilitySignature = ack.Signature }, Key));
+        var capable = ack with { RetryCapabilitySignature = proof };
+        Assert.True(DeviceProtocol.VerifyRetryCapability(capable, Key));
+        Assert.True(DeviceProtocol.Verify(capable, capable.HardwareId, Key, Now));
+        Assert.False(DeviceProtocol.VerifyRetryCapability(capable with { CommandId = Guid.NewGuid() }, Key));
+        Assert.False(DeviceProtocol.VerifyRetryCapability(capable with { HardwareId = "another-board" }, Key));
+    }
 
     [Fact]
     public void CommandMatchesIndependentPythonVector()
