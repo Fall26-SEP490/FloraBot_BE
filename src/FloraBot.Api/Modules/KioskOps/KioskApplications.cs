@@ -284,6 +284,9 @@ public static partial class KioskApplications
             IDataProtectionProvider protection,
             CancellationToken ct) =>
         {
+            await using var regions = data.CreateCommand("SELECT EXISTS(SELECT FROM kiosk_ops.management_areas)");
+            if (await regions.ExecuteScalarAsync(ct) is true)
+                return Results.Problem(statusCode: 409, detail: "Vui lòng cập nhật ứng dụng và chọn khu vực trước khi thuê.");
             var actor = Actor(http);
             var role = http.User.FindFirstValue("role");
             if (role != "CUSTOMER")
@@ -352,6 +355,9 @@ public static partial class KioskApplications
             IDataProtectionProvider protection,
             CancellationToken ct) =>
         {
+            await using var regions = data.CreateCommand("SELECT EXISTS(SELECT FROM kiosk_ops.management_areas)");
+            if (await regions.ExecuteScalarAsync(ct) is true)
+                return Results.Problem(statusCode: 409, detail: "Vui lòng cập nhật ứng dụng và chọn khu vực trước khi thuê.");
             if (input.KioskId == Guid.Empty)
                 return Results.Problem(statusCode: 400, detail: "Vui lòng chọn kiosk đang được Manager mở cho thuê.");
 
@@ -637,12 +643,17 @@ public static partial class KioskApplications
             if (includeRentalRequests == true)
             {
                 if (!http.User.IsInRole("OPERATIONS_MANAGER")) return Results.Forbid();
-                var queue = await ReadCombinedRentalQueue(db, status, p, l, ct);
+                var queue = await ReadCombinedRentalQueue(db, Actor(http), status, p, l, ct);
                 (paged, rentalRequests, hasMore) = queue;
             }
             else
             {
                 var query = db.KioskApplications.AsNoTracking();
+                if (http.User.IsInRole("OPERATIONS_MANAGER"))
+                {
+                    var ids = db.Database.SqlQuery<Guid>($"SELECT flow.area_applications({Actor(http)}) AS \"Value\"");
+                    query = query.Where(a => ids.Contains(a.Id));
+                }
                 if (!string.IsNullOrWhiteSpace(status))
                     query = query.Where(x => x.Status == status);
                 var rows = await query.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
@@ -737,6 +748,8 @@ public static partial class KioskApplications
             CancellationToken ct) =>
         {
             var actor = Actor(http);
+            var assigned = await StaffTaskAccess.ManagerKiosks(data, actor, ct);
+            if (!assigned.Contains(input.KioskId)) return Results.Forbid();
             var currentApplication = await db.KioskApplications.AsNoTracking()
                 .SingleOrDefaultAsync(x => x.Id == id, ct);
             if (currentApplication is null) return Results.NotFound();
@@ -903,6 +916,7 @@ public static partial class KioskApplications
         }).RequireAuthorization("OperationsManager").WithTags("KioskOnboarding").Produces<KioskApplicationResponse>();
 
         app.MapGet("/api/operations/kiosks/rental-inventory", async (
+            HttpContext http, NpgsqlDataSource data,
             int? page,
             int? pageSize,
             FloraDbContext db,
@@ -918,7 +932,8 @@ public static partial class KioskApplications
             var activeRentalIds = db.KioskApplications.AsNoTracking()
                 .Where(a => a.AssignedKioskId.HasValue && a.Status == "ACTIVE")
                 .Select(a => a.AssignedKioskId!.Value);
-            var inventory = await db.Kiosks.AsNoTracking().Where(k => includeArchived || k.Status != "DISABLED")
+            var managed = await StaffTaskAccess.ManagerKiosks(data, Actor(http), ct);
+            var inventory = await db.Kiosks.AsNoTracking().Where(k => managed.Contains(k.Id)).Where(k => includeArchived || k.Status != "DISABLED")
                 .OrderByDescending(k => k.CreatedAt).ThenByDescending(k => k.Id)
                 .Skip(paging.Offset).Take(paging.PageSize + 1)
                 .Select(k => new
@@ -966,6 +981,8 @@ public static partial class KioskApplications
             http.Response.Headers.CacheControl = "no-store";
 
             var paging = PageRequest.Create(page, pageSize);
+            if (await db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT FROM kiosk_ops.management_areas) AS \"Value\"").SingleAsync(ct))
+                return Results.Ok(paging.CreateResponse(new List<KioskRentalOfferResponse>()));
             var offers = await KioskRentalInventory.AvailableOffers(db)
                 .OrderBy(x => x.Code).ThenBy(x => x.Id)
                 .Skip(paging.Offset).Take(paging.PageSize + 1).ToListAsync(ct);
@@ -976,6 +993,7 @@ public static partial class KioskApplications
 
         // 14. Operations Manager: List eligible kiosks for an application
         app.MapGet("/api/operations/eligible-kiosks", async (
+            HttpContext http, NpgsqlDataSource data,
             Guid? applicationId,
             int? page,
             int? pageSize,
@@ -1008,7 +1026,8 @@ public static partial class KioskApplications
                 .Where(x => (x.Status == "SCHEDULED" || x.Status == "INSTALLING" || x.Status == "AWAITING_HANDOVER" || x.Status == "ACTIVE") && x.AssignedKioskId.HasValue && x.Id != applicationId)
                 .Select(x => x.AssignedKioskId!.Value);
 
-            var query = db.Kiosks.AsNoTracking()
+            var managed = await StaffTaskAccess.ManagerKiosks(data, Actor(http), ct);
+            var query = db.Kiosks.AsNoTracking().Where(k => managed.Contains(k.Id))
                 .Where(x => x.SellerId == null && x.Status != "DISABLED" && x.Status != "MAINTENANCE" && !reservedKioskIds.Contains(x.Id))
                 .Where(x => x.RequestedApplicationId == null || x.RequestedApplicationId == applicationId)
                 .Select(x => new
@@ -1066,6 +1085,15 @@ public static partial class KioskApplications
                     return Results.Problem(statusCode: 400, detail: "MQTT client ID phải là esp32-<HardwareId>; có thể bỏ trống để hệ thống tự điền.");
                 mqttClient = firmwareClient;
             }
+            if (!input.ApplicationId.HasValue && await db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT FROM kiosk_ops.management_areas) AS \"Value\"").SingleAsync(ct))
+                return Results.Problem(statusCode: 409, detail: "Hãy chọn loại tủ và kho khu vực để nhập kho.");
+            if (input.ApplicationId is Guid legacyId)
+            {
+                await using var scope = data.CreateCommand("SELECT @id IN (SELECT * FROM flow.area_applications(@actor))");
+                scope.Parameters.AddWithValue("actor", actor);
+                scope.Parameters.AddWithValue("id", legacyId);
+                if (await scope.ExecuteScalarAsync(ct) is not true) return Results.Forbid();
+            }
             var application = input.ApplicationId.HasValue
                 ? await db.KioskApplications.AsNoTracking().SingleOrDefaultAsync(x => x.Id == input.ApplicationId.Value, ct)
                 : null;
@@ -1120,9 +1148,12 @@ public static partial class KioskApplications
             {
                 kioskId = (Guid)(await command.ExecuteScalarAsync(ct))!;
                 await using var assignment = new NpgsqlCommand("""
+                    UPDATE kiosk_ops.kiosks SET area_id=(SELECT legacy_area_id FROM kiosk_ops.kiosk_applications WHERE id=@legacy)
+                    WHERE id=@kiosk AND @legacy IS NOT NULL;
                     INSERT INTO kiosk_ops.manager_kiosks(manager_id,kiosk_id) VALUES(@actor,@kiosk);
                     SELECT flow.audit(@actor,'KIOSK_MANAGER_AUTO_ASSIGNED','kiosks',@kiosk,'{}'::jsonb);
                     """, connection, transaction);
+                assignment.Parameters.AddWithValue("legacy", NpgsqlTypes.NpgsqlDbType.Uuid, (object?)input.ApplicationId ?? DBNull.Value);
                 assignment.Parameters.AddWithValue("actor", actor);
                 assignment.Parameters.AddWithValue("kiosk", kioskId);
                 await assignment.ExecuteNonQueryAsync(ct);
@@ -1171,7 +1202,7 @@ public static partial class KioskApplications
             if (input.AnnualRentalPrice is <= 0 or > 9_007_199_254_740_991)
                 return Results.Problem(statusCode: 400, detail: "Giá thuê năm phải là số nguyên dương hợp lệ.");
 
-            await using var typed = data.CreateCommand("SELECT rental_type_id IS NOT NULL FROM kiosk_ops.kiosks WHERE id=@id");
+            await using var typed = data.CreateCommand("SELECT rental_type_id IS NOT NULL OR area_id IS NOT NULL FROM kiosk_ops.kiosks WHERE id=@id");
             typed.Parameters.AddWithValue("id", id);
             if (await typed.ExecuteScalarAsync(ct) is true)
                 return Results.Problem(statusCode: 409, detail: "Vui lòng chỉnh sửa trong mục Loại tủ.");
@@ -1731,6 +1762,7 @@ public static partial class KioskApplications
 
         // 23. Operations Manager: List refund-pending kiosk applications
         app.MapGet("/api/operations/kiosk-applications/refunds", async (
+            HttpContext http,
             int? page,
             int? pageSize,
             FloraDbContext db,
@@ -1738,8 +1770,9 @@ public static partial class KioskApplications
             CancellationToken ct) =>
         {
             var paging = PageRequest.Create(page, pageSize);
+            var ids = db.Database.SqlQuery<Guid>($"SELECT flow.area_applications({Actor(http)}) AS \"Value\"");
             var apps = await db.KioskApplications.AsNoTracking()
-                .Where(x => x.Status == "REFUND_PENDING")
+                .Where(x => x.Status == "REFUND_PENDING" && ids.Contains(x.Id))
                 .OrderBy(x => x.CreatedAt).ThenBy(x => x.Id)
                 .Skip(paging.Offset).Take(paging.PageSize + 1).ToListAsync(ct);
             var hasMore = apps.Count > paging.PageSize;

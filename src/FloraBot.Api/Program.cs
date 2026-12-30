@@ -343,6 +343,7 @@ if (app.Environment.IsDevelopment() || publicSwaggerEnabled)
 }
 app.UseAuthentication();
 app.UseAuthorization();
+app.Use(AreaAccess.CheckAsync);
 app.UseRateLimiter();
 
 app.MapHub<PortalHub>("/hub/portal", options => options.CloseOnAuthenticationExpiration = true).RequireAuthorization("Portal");

@@ -266,11 +266,21 @@ public static partial class AccountHierarchyEndpoints
             return Results.Created($"/api/operations/technicians/{tech.Id}", ToDirectoryItem(tech));
         }).RequireAuthorization("OperationsManager").RequireRateLimiting("auth").WithTags("Identity").Produces<AccountDirectoryItem>(201);
 
-        app.MapGet("/api/operations/technicians", async (int? page, int? pageSize, FloraDbContext db, CancellationToken ct) =>
+        app.MapGet("/api/operations/technicians", async (HttpContext http, Guid? applicationId, int? page, int? pageSize, FloraDbContext db, CancellationToken ct) =>
         {
             var paging = PageRequest.Create(page, pageSize);
+            var actor = Guid.Parse(http.User.FindFirstValue("sub")!);
+            var allowed = db.Database.SqlQuery<Guid>($"""
+                SELECT t.technician_id AS "Value" FROM kiosk_ops.area_technicians t
+                JOIN kiosk_ops.management_areas a ON a.id=t.area_id WHERE a.manager_id={actor}
+                AND ({applicationId}::uuid IS NULL OR EXISTS(
+                  SELECT FROM kiosk_ops.kiosk_applications p JOIN kiosk_ops.kiosks k ON k.id=p.assigned_kiosk_id
+                  WHERE p.id={applicationId} AND k.area_id=a.id) OR EXISTS(SELECT FROM kiosk_ops.kiosk_applications p
+                  WHERE p.id={applicationId} AND p.legacy_area_id=a.id))
+                UNION SELECT id FROM identity.users WHERE role='TECHNICIAN' AND NOT EXISTS(SELECT FROM kiosk_ops.management_areas)
+                """);
             var technicians = await db.Users.AsNoTracking()
-                .Where(x => x.Role == "TECHNICIAN")
+                .Where(x => x.Role == "TECHNICIAN" && allowed.Contains(x.Id))
                 .OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
                 .Skip(paging.Offset).Take(paging.PageSize + 1)
                 .Select(x => new AccountDirectoryItem(x.Id, x.Email ?? "", x.FullName, x.Phone, x.Status, x.Role, x.CreatedAt))

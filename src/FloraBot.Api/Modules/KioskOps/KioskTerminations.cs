@@ -280,9 +280,12 @@ public static class KioskTerminations
                   r.correlated_task_id, removal.status,
                   r.completed_at, r.completed_by, r.completion_notes,
                   r.version, r.created_at, r.updated_at
-                FROM kiosk_ops.v2_term_list_requests(@status, @take, @skip) r
+                FROM kiosk_ops.v2_term_list_requests(@status, 2147483647, 0) r
                 LEFT JOIN kiosk_ops.staff_tasks removal ON removal.id = r.correlated_task_id
+                JOIN kiosk_ops.manager_kiosks m ON m.kiosk_id=r.kiosk_id AND m.manager_id=@manager
+                ORDER BY r.created_at DESC,r.id LIMIT @take OFFSET @skip
                 """, connection);
+            cmd.Parameters.AddWithValue("manager", actor);
 
             cmd.Parameters.AddWithValue("status", NpgsqlDbType.Text, (object?)status ?? DBNull.Value);
             cmd.Parameters.AddWithValue("take", l + 1);

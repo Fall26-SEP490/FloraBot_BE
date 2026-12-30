@@ -28,7 +28,7 @@ public static partial class KioskApplications
         bool IsRequest, string? ShopName, string? Phone, string? TypeName, string? Address, string? Reason);
 
     private static async Task<(List<KioskApplication>, List<RentalRequestListItem>, bool)> ReadCombinedRentalQueue(
-        FloraDbContext db, string? status, int page, int limit, CancellationToken ct)
+        FloraDbContext db, Guid manager, string? status, int page, int limit, CancellationToken ct)
     {
         var filter = string.IsNullOrWhiteSpace(status) ? "" : status;
         await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
@@ -41,13 +41,16 @@ public static partial class KioskApplications
                        NULL::text AS shop, NULL::text AS phone, NULL::text AS type_name,
                        NULL::text AS address, NULL::text AS reason
                 FROM kiosk_ops.kiosk_applications a
-                WHERE {filter} = '' OR a.status = {filter}
+                WHERE ({filter} = '' OR a.status = {filter})
+                  AND a.id IN (SELECT * FROM flow.area_applications({manager}))
                 UNION ALL
                 SELECT r.id, r.state, r.submitted, true, r.shop, r.phone,
                        COALESCE(r.contract_acceptance->>'typeName', t.name), r.address, r.reason
                 FROM kiosk_ops.rental_requests r
                 JOIN kiosk_ops.rental_types t ON t.id = r.type_id
-                WHERE r.application_id IS NULL AND r.state IN ('WAITING', 'CANCELLED', 'REJECTED')
+                WHERE (EXISTS (SELECT FROM kiosk_ops.management_areas area WHERE area.id=r.area_id AND area.manager_id={manager})
+                       OR NOT EXISTS(SELECT FROM kiosk_ops.management_areas))
+                  AND r.application_id IS NULL AND r.state IN ('WAITING', 'CANCELLED', 'REJECTED')
                   AND ({filter} = '' OR r.state = {filter})
             ) q
             ORDER BY (q.status = 'WAITING') DESC, q.created_at DESC, q.id DESC
@@ -138,7 +141,7 @@ public static partial class KioskApplications
             http.Response.Headers.CacheControl = "no-store";
             var paging = PageRequest.Create(page, pageSize);
             await using var cmd = data.CreateCommand("""
-                SELECT (flow.rental_board(@actor) || jsonb_build_object('acceptances', COALESCE((
+                SELECT (flow.area_board(@actor) || jsonb_build_object('acceptances', COALESCE((
                     SELECT jsonb_agg((r.contract_acceptance - 'acceptedBy') ||
                         jsonb_build_object('requestId',r.id) ORDER BY r.submitted DESC)
                     FROM kiosk_ops.rental_requests r
@@ -163,7 +166,7 @@ public static partial class KioskApplications
             }
             catch (PostgresException ex) when (ex.SqlState is "42501" or "P0002") { return Results.Forbid(); }
         }).Produces<JsonObject>()
-          .WithDescription("acceptances contains only records owned by the current applicant, with version and original rental details. Each unit includes managedByMe, true only when the current Operations Manager is assigned to that kiosk. Inventory visibility remains unchanged; use managedByMe to show ESP32 configuration actions.");
+          .WithDescription("acceptances contains only records owned by the current applicant, with version and original rental details. Each unit includes managedByMe, true only when the current Operations Manager is assigned to that kiosk. Inventory is scoped by area; use managedByMe to show ESP32 configuration actions.");
 
         group.MapPost("", async (JsonObject input, HttpContext http, NpgsqlDataSource data,
             Esp32ProvisioningStore provisioning, IDataProtectionProvider protection, CancellationToken ct) =>
@@ -194,10 +197,12 @@ public static partial class KioskApplications
                         return Results.BadRequest();
                     await using var connection = await data.OpenConnectionAsync(ct);
                     await using var transaction = await connection.BeginTransactionAsync(ct);
-                    await using var add = new NpgsqlCommand("SELECT flow.create_manager_rental_stock(@actor,@type,@count)", connection, transaction);
+                    await using var add = new NpgsqlCommand("SELECT flow.area_stock(@actor,@type,@count,@area)", connection, transaction);
                     add.Parameters.AddWithValue("actor", Actor(http));
                     add.Parameters.AddWithValue("type", typeId);
                     add.Parameters.AddWithValue("count", count);
+                    if (!Guid.TryParse(Field("areaId"), out var area)) return Results.BadRequest();
+                    add.Parameters.AddWithValue("area", area);
                     var kiosks = (Guid[]?)await add.ExecuteScalarAsync(ct);
                     if (kiosks is not { Length: > 0 }) throw new InvalidOperationException("Warehouse creation returned no kiosks.");
                     foreach (var kioskId in kiosks)
@@ -224,9 +229,12 @@ public static partial class KioskApplications
                                  r.contract_acceptance->>'typeName' = t.name)
                         FROM kiosk_ops.rental_requests r JOIN kiosk_ops.rental_types t ON t.id=r.type_id
                         WHERE r.id=@request AND r.state='WAITING'
+                          AND (EXISTS(SELECT FROM kiosk_ops.management_areas a WHERE a.id=r.area_id AND a.manager_id=@manager)
+                               OR NOT EXISTS(SELECT FROM kiosk_ops.management_areas))
                         FOR UPDATE OF r FOR SHARE OF t
                         """, connection, transaction);
                     read.Parameters.AddWithValue("request", requestId);
+                    read.Parameters.AddWithValue("manager", actor);
                     JsonObject approval;
                     await using (var row = await read.ExecuteReaderAsync(ct))
                     {
@@ -239,14 +247,14 @@ public static partial class KioskApplications
                         approval = ApprovalFromRequest(input, requestId, row.GetString(0), row.GetDouble(1),
                             row.GetDouble(2), row.IsDBNull(3) ? null : row.GetString(3));
                     }
-                    await using var approve = new NpgsqlCommand("SELECT flow.rental_action(@actor,@body)", connection, transaction);
+                    await using var approve = new NpgsqlCommand("SELECT flow.area_action(@actor,@body)", connection, transaction);
                     approve.Parameters.AddWithValue("actor", actor);
                     approve.Parameters.AddWithValue("body", NpgsqlDbType.Jsonb, approval.ToJsonString());
                     var approved = (Guid)(await approve.ExecuteScalarAsync(ct))!;
                     await transaction.CommitAsync(ct);
                     return Results.Ok(new RentalActionResponse(approved));
                 }
-                await using var cmd = data.CreateCommand("SELECT flow.rental_action(@actor,@body)");
+                await using var cmd = data.CreateCommand("SELECT flow.area_action(@actor,@body)");
                 cmd.Parameters.AddWithValue("actor", Actor(http));
                 cmd.Parameters.AddWithValue("body", NpgsqlDbType.Jsonb, input.ToJsonString());
                 return Results.Ok(new RentalActionResponse((Guid)(await cmd.ExecuteScalarAsync(ct))!));

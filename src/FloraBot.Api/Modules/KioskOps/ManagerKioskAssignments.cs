@@ -66,6 +66,12 @@ public static class ManagerKioskAssignments
             }
 
             Guid? current = null;
+            await using (var region = new NpgsqlCommand("SELECT area_id FROM kiosk_ops.kiosks WHERE id=@id", connection, tx))
+            {
+                region.Parameters.AddWithValue("id", kioskId);
+                if (await region.ExecuteScalarAsync(ct) is Guid)
+                    return Results.Problem(statusCode: 409, detail: "Hãy chuyển quản lý tại mục Khu vực.");
+            }
             await using (var existing = new NpgsqlCommand("SELECT manager_id FROM kiosk_ops.manager_kiosks WHERE kiosk_id=@id", connection, tx))
             {
                 existing.Parameters.AddWithValue("id", kioskId);

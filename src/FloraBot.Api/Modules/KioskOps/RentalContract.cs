@@ -30,7 +30,7 @@ internal static class RentalContract
                 return Results.Problem(statusCode: 409, detail: "Hợp đồng hoặc loại tủ đã thay đổi. Hãy tải lại và xác nhận lại hợp đồng.");
             KioskApplications.SetInitialRentalLayout(input, row.GetInt32(1));
         }
-        await using var submit = new NpgsqlCommand("SELECT flow.rental_action(@actor,@body)", connection, transaction);
+        await using var submit = new NpgsqlCommand("SELECT flow.area_action(@actor,@body)", connection, transaction);
         submit.Parameters.AddWithValue("actor", actor);
         submit.Parameters.AddWithValue("body", NpgsqlDbType.Jsonb, input.ToJsonString());
         var id = (Guid)(await submit.ExecuteScalarAsync(ct))!;
