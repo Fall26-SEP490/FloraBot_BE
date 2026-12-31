@@ -413,6 +413,7 @@ app.MapEsp32Provisioning();
 app.MapSlotLayoutRequests();
 app.MapSellerSlotBouquets();
 app.MapSellerSlotMaintenance();
+app.MapInstallationSensors();
 app.MapMaintenanceAccess();
 app.MapPreorderLoadingAccess();
 app.MapStaffInventoryTasks();
