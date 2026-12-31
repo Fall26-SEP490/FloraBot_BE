@@ -1306,8 +1306,8 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
             reader.IsDBNull(5) ? null : reader.GetGuid(5), reader.GetDateTime(6)));
     }
 
-    public async Task<IResult> UpdateSensorCapabilityAsync(
-        Guid kioskId, Guid slotId, Guid actorId, UpdateSensorCapabilityRequest input, CancellationToken ct, Guid? sellerId = null)
+    internal async Task<IResult> UpdateSensorCapabilityAsync(
+        Guid kioskId, Guid slotId, Guid actorId, UpdateSensorCapabilityRequest input, CancellationToken ct, Guid? sellerId = null, InstallationScope? installation = null)
     {
         await using var connection = await data.OpenConnectionAsync(ct);
         using var outbox = await connection.BeginTransactionAsync(publisher, cancellationToken: ct);
@@ -1338,6 +1338,12 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
             }
             else
             {
+                if (installation is not null)
+                {
+                    var assigned = await InstallationKioskAsync(connection, transaction, installation, actorId, true, ct);
+                    if (assigned is null) return Results.NotFound();
+                    kioskId = assigned.Value;
+                }
                 // Kiosk SHARE -> Slot UPDATE
                 await using (var kioskCmd = new NpgsqlCommand("SELECT 1 FROM kiosk_ops.kiosks WHERE id = @kiosk FOR SHARE", connection, transaction))
                 {
@@ -1359,6 +1365,19 @@ public sealed partial class SlotMaintenanceService(NpgsqlDataSource data, ICapPu
             if (relay is < 0 or > 63)
                 return Results.Problem(statusCode: 400, detail: "Kênh relay của ô không nằm trong khoảng 0..63.");
 
+            if (installation is not null)
+            {
+                await using var check = new NpgsqlCommand("""
+                    SELECT 1 FROM kiosk_ops.slot_sensor_capabilities
+                    WHERE slot_id=@slot AND kiosk_id=@kiosk AND relay_channel=@relay
+                      AND enabled AND door_verified AND presence_verified FOR UPDATE
+                    """, connection, transaction);
+                check.Parameters.AddWithValue("slot",slotId);
+                check.Parameters.AddWithValue("kiosk",kioskId);
+                check.Parameters.AddWithValue("relay",relay);
+                if (await check.ExecuteScalarAsync(ct) is not null)
+                    return await ReadSensorCapabilityAsync(connection, transaction, kioskId, slotId, ct);
+            }
             await using (var upsert = new NpgsqlCommand("""
                 INSERT INTO kiosk_ops.slot_sensor_capabilities(
                     slot_id, kiosk_id, relay_channel, enabled, door_verified, presence_verified,
