@@ -187,7 +187,7 @@ BEGIN
     PERFORM set_config('florabot.manager_rental_inventory_update',p_manager::text,true);
     UPDATE kiosk_ops.slots SET zone='WALK_IN',row_version=row_version+1,updated_at=v_now WHERE kiosk_id=v_kiosk_id AND status='FREE';
     PERFORM set_config('florabot.manager_rental_inventory_update','',true);
-  END IF;$a$),
+  END IF;$a$)
  ) x(fn,argc,needle,replacement)
  LOOP
  SELECT replace(pg_get_functiondef(oid),chr(13),'') INTO STRICT body FROM pg_proc WHERE proname=r.fn AND pronargs=r.argc AND pronamespace='flow'::regnamespace;
