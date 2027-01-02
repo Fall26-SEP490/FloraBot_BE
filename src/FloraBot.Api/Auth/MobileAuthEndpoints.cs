@@ -40,6 +40,11 @@ public static class MobileAuthEndpoints
         group.MapPost("/admin/login", (MobileLoginRequest input, FloraDbContext db, TokenService tokens, CancellationToken ct) =>
             LoginAsync(input, technician: true, db, tokens, ct))
             .AllowAnonymous().Produces<MobileSessionResponse>().Produces(401).Produces(400);
+        group.MapPost("/google", (GoogleAuthRequest input, FloraDbContext db, NpgsqlDataSource source,
+            TokenService tokens, IGoogleIdentityValidator googleValidator, IConfiguration config, CancellationToken ct) =>
+            AuthEndpoints.GoogleSignInAsync(input, db, source, googleValidator, config, user => IssueAsync(user, db, tokens, ct), ct))
+            .AllowAnonymous().Produces<MobileSessionResponse>().Produces(400).Produces(401)
+            .Produces(403).ProducesProblem(409).ProducesProblem(503);
         group.MapPost("/refresh", async (MobileRefreshRequest input, FloraDbContext db, TokenService tokens, CancellationToken ct) =>
         {
             if (!MobileAuthPolicy.ValidRefresh(input.RefreshToken)) return Results.Unauthorized();

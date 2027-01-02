@@ -15,8 +15,10 @@ public sealed class GoogleAuthAndHierarchyTests
 {
     private static string UniquePhone() => $"09{Random.Shared.Next(10000000, 99999999)}";
 
-    [Fact]
-    public async Task GoogleAuthCreatesCustomerAccountAndIssuesCookies()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GoogleAuthCreatesCustomerAccountAndIssuesSession(bool mobile)
     {
         await using var factory = new ApiFactory();
         var email = $"google-{Guid.NewGuid():N}@gmail.com";
@@ -39,8 +41,28 @@ public sealed class GoogleAuthAndHierarchyTests
         };
 
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
-        var response = await client.PostAsJsonAsync("/api/auth/google", new GoogleAuthRequest(token));
+        var path = mobile ? "/api/mobile/auth/google" : "/api/auth/google";
+        var response = await client.PostAsJsonAsync(path, new GoogleAuthRequest(token));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        if (mobile)
+        {
+            Assert.False(response.Headers.Contains("Set-Cookie"));
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            var mobileSession = await response.Content.ReadFromJsonAsync<MobileSessionResponse>();
+            Assert.NotNull(mobileSession);
+            Assert.Equal("CUSTOMER", mobileSession.User.Role);
+            Assert.Equal(name, mobileSession.User.Name);
+            Assert.False(string.IsNullOrEmpty(mobileSession.AccessToken));
+            Assert.True(MobileAuthPolicy.ValidRefresh(mobileSession.RefreshToken));
+            var refreshed = await client.PostAsJsonAsync("/api/mobile/auth/refresh", new MobileRefreshRequest(mobileSession.RefreshToken));
+            Assert.Equal(HttpStatusCode.OK, refreshed.StatusCode);
+            var refreshedSession = await refreshed.Content.ReadFromJsonAsync<MobileSessionResponse>();
+            Assert.NotNull(refreshedSession);
+            Assert.Equal(mobileSession.User.Id, refreshedSession.User.Id);
+            Assert.NotEqual(mobileSession.RefreshToken, refreshedSession.RefreshToken);
+            return;
+        }
 
         var session = await response.Content.ReadFromJsonAsync<SessionResponse>();
         Assert.NotNull(session);
