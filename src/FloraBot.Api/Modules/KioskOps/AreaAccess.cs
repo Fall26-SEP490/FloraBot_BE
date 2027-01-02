@@ -4,6 +4,25 @@ namespace FloraBot.Api.Modules.KioskOps;
 
 internal static class AreaAccess
 {
+    internal static async Task<bool> CanAssignAsync(NpgsqlDataSource data, Guid manager, Guid technician,
+        CancellationToken ct, Guid? kiosk = null, Guid? task = null, Guid? termination = null)
+    {
+        await using var cmd = data.CreateCommand("""
+            SELECT EXISTS (
+                SELECT FROM kiosk_ops.manager_kiosks k
+                JOIN identity.users u ON u.id=@tech AND u.role='TECHNICIAN' AND u.status='ACTIVE'
+                WHERE k.manager_id=@manager AND u.id IN (SELECT * FROM flow.manager_team(@manager))
+                AND k.kiosk_id=coalesce(@kiosk, (SELECT kiosk_id FROM kiosk_ops.staff_tasks WHERE id=@task),
+                    (SELECT kiosk_id FROM kiosk_ops.kiosk_terminations WHERE id=@termination)))
+            """);
+        cmd.Parameters.AddWithValue("manager", manager);
+        cmd.Parameters.AddWithValue("tech", technician);
+        cmd.Parameters.AddWithValue("kiosk", NpgsqlTypes.NpgsqlDbType.Uuid, (object?)kiosk ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("task", NpgsqlTypes.NpgsqlDbType.Uuid, (object?)task ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("termination", NpgsqlTypes.NpgsqlDbType.Uuid, (object?)termination ?? DBNull.Value);
+        return await cmd.ExecuteScalarAsync(ct) is true;
+    }
+
     internal static async Task CheckAsync(HttpContext http, RequestDelegate next)
     {
         if (!http.User.IsInRole("OPERATIONS_MANAGER") ||
@@ -23,7 +42,7 @@ internal static class AreaAccess
         {
             "kiosks" => "SELECT @id::uuid",
             "kiosk-applications" => "SELECT 1 WHERE @id IN (SELECT * FROM flow.area_applications(@actor))",
-            "technicians" => "SELECT 1 WHERE NOT EXISTS(SELECT FROM kiosk_ops.management_areas) OR EXISTS(SELECT FROM kiosk_ops.area_technicians t JOIN kiosk_ops.management_areas a ON a.id=t.area_id WHERE a.manager_id=@actor AND t.technician_id=@id)",
+            "technicians" => "SELECT 1 WHERE @id IN (SELECT * FROM flow.manager_team(@actor))",
             "kiosk-termination-requests" => "SELECT kiosk_id FROM kiosk_ops.kiosk_terminations WHERE id=@id",
             _ => null
         };

@@ -14,10 +14,13 @@ public static class StaffIdentityRead
             .OrderBy(x => x.FullName).ThenBy(x => x.Id).Skip(paging.Offset).Take(paging.PageSize + 1)
             .Select(x => new StaffDirectoryItem(x.Id, x.FullName)).ToListAsync(ct);
 
-    public static Task<List<StaffDirectoryItem>> ActiveTechnicians(FloraDbContext db, PageRequest paging, CancellationToken ct) =>
-        db.Users.AsNoTracking().Where(x => x.Role == "TECHNICIAN" && x.Status == "ACTIVE")
+    public static Task<List<StaffDirectoryItem>> ActiveTechnicians(FloraDbContext db, Guid managerId, PageRequest paging, CancellationToken ct)
+    {
+        var team = db.Database.SqlQuery<Guid>($"SELECT flow.manager_team({managerId}) AS \"Value\"");
+        return db.Users.AsNoTracking().Where(x => x.Role == "TECHNICIAN" && x.Status == "ACTIVE" && team.Contains(x.Id))
             .OrderBy(x => x.FullName).ThenBy(x => x.Id).Skip(paging.Offset).Take(paging.PageSize + 1)
             .Select(x => new StaffDirectoryItem(x.Id, x.FullName)).ToListAsync(ct);
+    }
 
     public static Task<StaffDirectoryItem?> FindActiveTechnicianAsync(FloraDbContext db, Guid technicianId, CancellationToken ct) =>
         db.Users.AsNoTracking().Where(x => x.Id == technicianId && x.Role == "TECHNICIAN" && x.Status == "ACTIVE")

@@ -246,6 +246,9 @@ public static partial class AccountHierarchyEndpoints
                 UpdatedAt = DateTime.UtcNow
             };
 
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            if (!await RecheckActorActiveRoleAsync(db, callerId, "OPERATIONS_MANAGER", ct))
+                return Results.Forbid();
             db.Users.Add(tech);
             try
             {
@@ -256,12 +259,8 @@ public static partial class AccountHierarchyEndpoints
                 return Results.Problem(statusCode: 409, detail: "Email hoặc số điện thoại này đã được sử dụng trong hệ thống.");
             }
 
-            await using var audit = data.CreateCommand("SELECT flow.audit(@actor, 'TECHNICIAN_CREATED', 'users', @target, jsonb_build_object('email', @email, 'name', @name))");
-            audit.Parameters.AddWithValue("actor", callerId);
-            audit.Parameters.AddWithValue("target", tech.Id);
-            audit.Parameters.AddWithValue("email", tech.Email);
-            audit.Parameters.AddWithValue("name", tech.FullName);
-            await audit.ExecuteNonQueryAsync(ct);
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT flow.register_technician({callerId},{tech.Id})", ct);
+            await transaction.CommitAsync(ct);
 
             return Results.Created($"/api/operations/technicians/{tech.Id}", ToDirectoryItem(tech));
         }).RequireAuthorization("OperationsManager").RequireRateLimiting("auth").WithTags("Identity").Produces<AccountDirectoryItem>(201);
@@ -270,14 +269,10 @@ public static partial class AccountHierarchyEndpoints
         {
             var paging = PageRequest.Create(page, pageSize);
             var actor = Guid.Parse(http.User.FindFirstValue("sub")!);
+            http.Response.Headers.CacheControl = "no-store";
             var allowed = db.Database.SqlQuery<Guid>($"""
-                SELECT t.technician_id AS "Value" FROM kiosk_ops.area_technicians t
-                JOIN kiosk_ops.management_areas a ON a.id=t.area_id WHERE a.manager_id={actor}
-                AND ({applicationId}::uuid IS NULL OR EXISTS(
-                  SELECT FROM kiosk_ops.kiosk_applications p JOIN kiosk_ops.kiosks k ON k.id=p.assigned_kiosk_id
-                  WHERE p.id={applicationId} AND k.area_id=a.id) OR EXISTS(SELECT FROM kiosk_ops.kiosk_applications p
-                  WHERE p.id={applicationId} AND p.legacy_area_id=a.id))
-                UNION SELECT id FROM identity.users WHERE role='TECHNICIAN' AND NOT EXISTS(SELECT FROM kiosk_ops.management_areas)
+                SELECT staff.id AS "Value" FROM flow.manager_team({actor}) AS staff(id)
+                WHERE {applicationId}::uuid IS NULL OR {applicationId} IN (SELECT * FROM flow.area_applications({actor}))
                 """);
             var technicians = await db.Users.AsNoTracking()
                 .Where(x => x.Role == "TECHNICIAN" && allowed.Contains(x.Id))

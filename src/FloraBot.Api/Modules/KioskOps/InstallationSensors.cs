@@ -17,9 +17,7 @@ public sealed partial class SlotMaintenanceService
         var assignment = scope.Technician
             ? """
               AND a.assigned_technician_id = @actor AND u.role = 'TECHNICIAN'
-              AND (k.area_id IS NULL OR EXISTS (
-                  SELECT 1 FROM kiosk_ops.area_technicians t
-                  WHERE t.area_id=k.area_id AND t.technician_id=@actor FOR SHARE))
+              -- Existing installations stay accessible to their assigned technician after the migration.
               AND (NOT @writing OR a.status='INSTALLING')
               """
             : """

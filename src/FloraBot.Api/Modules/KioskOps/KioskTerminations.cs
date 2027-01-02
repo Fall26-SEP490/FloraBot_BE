@@ -422,6 +422,9 @@ public static class KioskTerminations
                     ["assigneeId"] = ["Cần chọn kỹ thuật viên."]
                 });
 
+            if (!await AreaAccess.CanAssignAsync(data, actor, input.AssigneeId, ct, termination: id))
+                return Results.Forbid();
+
             const string defaultInstructions =
                 "Kiểm tra hiện trạng, tháo dỡ và thu hồi kiosk tại điểm đặt. Gửi báo cáo sau khi hoàn tất.";
             var instructions = string.IsNullOrWhiteSpace(input.Instructions)

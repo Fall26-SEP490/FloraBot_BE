@@ -90,7 +90,7 @@ public static class StaffTasks
             var allowedKiosks = await StaffTaskAccess.ManagerKiosks(data, managerId, ct);
             if (allowedKiosks.Count == 0)
                 return Results.Ok(new PagedListResponse<StaffDirectoryItem>([], paging.Page, paging.PageSize, false));
-            return Results.Ok(paging.CreateResponse(await StaffIdentityRead.ActiveTechnicians(db, paging, ct)));
+            return Results.Ok(paging.CreateResponse(await StaffIdentityRead.ActiveTechnicians(db, managerId, paging, ct)));
         }).RequireAuthorization("OperationsManager").Produces<PagedListResponse<StaffDirectoryItem>>();
 
         app.MapGet("/api/sellers/{sellerId:guid}/staff", async (Guid sellerId, int? page, int? pageSize, FloraDbContext db, HttpContext http, CancellationToken ct) =>
@@ -172,6 +172,9 @@ public static class StaffTasks
         if (expectedKind == "INCIDENT" && (input.SellerId is not null || input.IncidentId is null)) return Results.BadRequest();
         if (expectedKind == "DELIVERY" && (input.IncidentId is not null || input.SellerId is null || (expectedSeller.HasValue && input.SellerId != expectedSeller.Value))) return Results.BadRequest();
 
+        if (http.User.IsInRole("OPERATIONS_MANAGER") &&
+            !await AreaAccess.CanAssignAsync(data, Actor(http), input.AssigneeId, ct, kiosk: input.KioskId))
+            return Results.Forbid();
         await using var command = data.CreateCommand("SELECT flow.assign_staff_task(@id,@actor,@staff,@kind,@kiosk,@seller,@incident,@instructions)");
         command.Parameters.AddWithValue("id", input.Id);
         command.Parameters.AddWithValue("actor", Actor(http));
@@ -188,6 +191,9 @@ public static class StaffTasks
     private static async Task<IResult> Reassign(Guid taskId, ReassignStaffTask input, NpgsqlDataSource data, HttpContext http, CancellationToken ct)
     {
         if (input.Version < 1 || input.AssigneeId == Guid.Empty || !ValidReport(input.Reason)) return Results.BadRequest();
+        if (http.User.IsInRole("OPERATIONS_MANAGER") &&
+            !await AreaAccess.CanAssignAsync(data, Actor(http), input.AssigneeId, ct, task: taskId))
+            return Results.Forbid();
         await using var command = data.CreateCommand("SELECT flow.reassign_staff_task(@id,@actor,@staff,@version,@reason)");
         command.Parameters.AddWithValue("id", taskId); command.Parameters.AddWithValue("actor", Actor(http));
         command.Parameters.AddWithValue("staff", input.AssigneeId); command.Parameters.AddWithValue("version", input.Version);

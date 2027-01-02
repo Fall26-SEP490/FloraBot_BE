@@ -749,7 +749,9 @@ public static partial class KioskApplications
         {
             var actor = Actor(http);
             var assigned = await StaffTaskAccess.ManagerKiosks(data, actor, ct);
-            if (!assigned.Contains(input.KioskId)) return Results.Forbid();
+            if (!assigned.Contains(input.KioskId) ||
+                !await AreaAccess.CanAssignAsync(data, actor, input.TechnicianId, ct, kiosk: input.KioskId))
+                return Results.Forbid();
             var currentApplication = await db.KioskApplications.AsNoTracking()
                 .SingleOrDefaultAsync(x => x.Id == id, ct);
             if (currentApplication is null) return Results.NotFound();
