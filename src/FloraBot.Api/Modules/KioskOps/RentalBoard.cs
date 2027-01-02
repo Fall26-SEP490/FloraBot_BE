@@ -254,12 +254,24 @@ public static partial class KioskApplications
                     await transaction.CommitAsync(ct);
                     return Results.Ok(new RentalActionResponse(approved));
                 }
+                if (Field("action") == "unassignArea")
+                {
+                    if (!http.User.IsInRole("ADMIN")) return Results.Forbid();
+                    return await RemoveAreaAssignmentAsync(data, Actor(http), input, ct);
+                }
+                if (Field("action") == "area")
+                {
+                    if (!http.User.IsInRole("ADMIN")) return Results.Forbid();
+                    return await SaveAreaAsync(data, Actor(http), input, ct);
+                }
                 await using var cmd = data.CreateCommand("SELECT flow.area_action(@actor,@body)");
                 cmd.Parameters.AddWithValue("actor", Actor(http));
                 cmd.Parameters.AddWithValue("body", NpgsqlDbType.Jsonb, input.ToJsonString());
                 return Results.Ok(new RentalActionResponse((Guid)(await cmd.ExecuteScalarAsync(ct))!));
             }
             catch (PostgresException ex) when (ex.SqlState == "42501") { return Results.Forbid(); }
+            catch (PostgresException ex) when (ex.ConstraintName == "management_area_name")
+            { return Results.Problem(statusCode: 409, detail: "Khu vực này đã tồn tại. Hãy sửa phân công hiện có."); }
             catch (PostgresException ex) when (ex.SqlState is "23505" or "P0002" or "40P01" or "40001")
             { return Results.Problem(statusCode: 409, detail: "Thông tin đã thay đổi hoặc bị trùng. Vui lòng tải lại."); }
             catch (PostgresException ex) when (ex.SqlState == "P0001")
@@ -268,6 +280,122 @@ public static partial class KioskApplications
             { return Results.Problem(statusCode: 400, detail: "Kiểm tra số ô, giá, vị trí và thông tin liên hệ."); }
         }).Produces<RentalActionResponse>(200).ProducesProblem(400).ProducesProblem(409)
           .WithDescription("For action=request send contractAccepted=true, contractVersion=kiosk-lease-v1, and typeName, fee and slots matching the selected type. Missing consent returns 400, stale terms return 409. When action=add, the response contains id (the final kiosk, for compatibility) and ids (every created kiosk). Each is assigned to the creating Operations Manager and queued for MQTT provisioning when enabled, in the same transaction. The assigned Manager can use the existing ESP32 configuration endpoints; downloading still requires reauthentication and completed MQTT provisioning.");
+    }
+    private static async Task<IResult> RemoveAreaAssignmentAsync(NpgsqlDataSource data, Guid actor,
+        JsonObject input, CancellationToken ct)
+    {
+        if (!Guid.TryParse(input["id"]?.ToString(), out var id) || input["previousName"] is null)
+            return Results.BadRequest();
+        await using var connection = await data.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        await using var admin = new NpgsqlCommand(
+            "SELECT 1 FROM identity.users WHERE id=@actor AND status='ACTIVE' AND role='ADMIN' FOR SHARE", connection, tx);
+        admin.Parameters.AddWithValue("actor", actor);
+        if (await admin.ExecuteScalarAsync(ct) is null) return Results.Forbid();
+        await using var area = new NpgsqlCommand("""
+            SELECT coalesce(manager_id::text,'') FROM kiosk_ops.management_areas
+            WHERE id=@id AND name=@name FOR UPDATE
+            """, connection, tx);
+        area.Parameters.AddWithValue("id", id);
+        area.Parameters.AddWithValue("name", input["previousName"]!.ToString());
+        if (await area.ExecuteScalarAsync(ct) is not string manager ||
+            manager != (input["previousManagerId"]?.ToString() ?? ""))
+            return Results.Problem(statusCode: 409, detail: "Phân công đã thay đổi. Hãy tải lại.");
+        if (manager.Length == 0)
+            return Results.Problem(statusCode: 409, detail: "Khu vực chưa có quản lý.");
+
+        await using var check = new NpgsqlCommand("""
+            SELECT CASE
+              WHEN EXISTS(SELECT FROM kiosk_ops.rental_requests WHERE area_id=@id AND state='WAITING')
+                OR EXISTS(SELECT FROM kiosk_ops.kiosk_applications a
+                  LEFT JOIN kiosk_ops.rental_requests r ON r.application_id=a.id
+                  LEFT JOIN kiosk_ops.kiosks k ON k.id=a.assigned_kiosk_id
+                  WHERE (a.legacy_area_id=@id OR r.area_id=@id OR k.area_id=@id)
+                  AND a.status IN ('AWAITING_PAYMENT','PAID_REVIEW','CONFIRMED','SCHEDULED','INSTALLING','AWAITING_HANDOVER','ACTIVE','REFUND_PENDING'))
+                THEN 'Còn hồ sơ thuê hoặc hoàn phí đang xử lý. Hãy chọn quản lý thay thế.'
+              WHEN EXISTS(SELECT FROM kiosk_ops.kiosks WHERE area_id=@id AND
+                  (seller_id IS NOT NULL OR requested_application_id IS NOT NULL OR status='MAINTENANCE'
+                   OR warehouse_state IN ('RESERVED','INSPECTION','REPAIR')))
+                THEN 'Còn tủ đang thuê, giữ chỗ hoặc bảo trì. Hãy chọn quản lý thay thế.'
+              WHEN EXISTS(SELECT FROM kiosk_ops.staff_tasks t JOIN kiosk_ops.kiosks k ON k.id=t.kiosk_id
+                  WHERE k.area_id=@id AND t.status IN ('ASSIGNED','IN_PROGRESS','SUBMITTED'))
+                THEN 'Còn công việc tại tủ. Hãy hoàn tất hoặc chọn quản lý thay thế.'
+            END
+            """, connection, tx);
+        check.Parameters.AddWithValue("id", id);
+        if (await check.ExecuteScalarAsync(ct) is string reason)
+            return Results.Problem(statusCode: 409, detail: reason);
+        await using var change = new NpgsqlCommand("""
+            UPDATE kiosk_ops.management_areas SET manager_id=NULL,updated_at=now() WHERE id=@id;
+            DELETE FROM kiosk_ops.manager_kiosks m USING kiosk_ops.kiosks k
+            WHERE k.id=m.kiosk_id AND k.area_id=@id AND m.manager_id=@manager
+            """, connection, tx);
+        change.Parameters.AddWithValue("id", id);
+        change.Parameters.AddWithValue("manager", Guid.Parse(manager));
+        await change.ExecuteNonQueryAsync(ct);
+        await using var audit = new NpgsqlCommand("""
+            SELECT flow.audit(@actor,@event,'management_areas',@id,jsonb_build_object('name',@name,'previous',@previous))
+            """, connection, tx);
+        audit.Parameters.AddWithValue("actor", actor);
+        audit.Parameters.AddWithValue("event", "AREA_UNASSIGN");
+        audit.Parameters.AddWithValue("id", id);
+        audit.Parameters.AddWithValue("name", input["previousName"]!.ToString());
+        audit.Parameters.AddWithValue("previous", manager);
+        await audit.ExecuteNonQueryAsync(ct);
+        await tx.CommitAsync(ct);
+        return Results.Ok(new RentalActionResponse(id));
+    }
+
+    private static async Task<IResult> SaveAreaAsync(NpgsqlDataSource data, Guid actor, JsonObject input, CancellationToken ct)
+    {
+        var name = input["name"]?.ToString().Trim();
+        if (name is not { Length: >= 2 and <= 100 })
+            return Results.Problem(statusCode: 400, detail: "Tên khu vực phải có từ 2 đến 100 ký tự.");
+        var editing = !string.IsNullOrEmpty(input["id"]?.ToString());
+        if (!Guid.TryParse(input["id"]?.ToString(), out var id) && editing) return Results.BadRequest();
+
+        await using var connection = await data.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        if (input["managerId"]?.ToString() is { Length: > 0 } managerText)
+        {
+            if (!Guid.TryParse(managerText, out var manager)) return Results.BadRequest();
+            // Serialize competing assignments before reading the manager's current area.
+            await using var owner = new NpgsqlCommand("""
+                SELECT id FROM identity.users WHERE id=@manager AND status='ACTIVE'
+                AND role='OPERATIONS_MANAGER' FOR UPDATE
+                """, connection, tx);
+            owner.Parameters.AddWithValue("manager", manager);
+            if (await owner.ExecuteScalarAsync(ct) is null) return Results.Forbid();
+            await using var taken = new NpgsqlCommand("""
+                SELECT 1 FROM kiosk_ops.management_areas WHERE manager_id=@manager
+                AND NOT EXISTS (SELECT 1 FROM kiosk_ops.management_areas WHERE id=@id AND manager_id=@manager)
+                """, connection, tx);
+            taken.Parameters.AddWithValue("manager", manager);
+            taken.Parameters.AddWithValue("id", id);
+            if (await taken.ExecuteScalarAsync(ct) is not null)
+                return Results.Problem(statusCode: 409, detail: "Quản lý đã phụ trách khu vực khác. Hãy chọn người chưa được phân công.");
+        }
+        if (editing)
+        {
+            await using var lookup = new NpgsqlCommand("SELECT name FROM kiosk_ops.management_areas WHERE id=@id FOR UPDATE", connection, tx);
+            lookup.Parameters.AddWithValue("id", id);
+            if (await lookup.ExecuteScalarAsync(ct) is not string currentName) return Results.NotFound();
+            if (input["previousName"] is { } previous && previous.ToString() != currentName)
+                return Results.Problem(statusCode: 409, detail: "Tên khu vực đã thay đổi. Vui lòng tải lại.");
+        }
+        await using var assign = new NpgsqlCommand("SELECT flow.area_action(@actor,@body)", connection, tx);
+        assign.Parameters.AddWithValue("actor", actor);
+        assign.Parameters.AddWithValue("body", NpgsqlDbType.Jsonb, input.ToJsonString());
+        var saved = (Guid)(await assign.ExecuteScalarAsync(ct))!;
+        if (editing)
+        {
+            await using var rename = new NpgsqlCommand("UPDATE kiosk_ops.management_areas SET name=@name WHERE id=@id", connection, tx);
+            rename.Parameters.AddWithValue("id", id);
+            rename.Parameters.AddWithValue("name", name);
+            await rename.ExecuteNonQueryAsync(ct);
+        }
+        await tx.CommitAsync(ct);
+        return Results.Ok(new RentalActionResponse(saved));
     }
 }
 
