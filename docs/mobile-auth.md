@@ -10,11 +10,14 @@ All paths below start with /api/mobile/auth and use JSON over HTTPS. Responses a
 |---|---|---|
 | /login | email, password | Native session for CUSTOMER, SELLER or SELLER_STAFF |
 | /admin/login | email, password | Native session for TECHNICIAN |
+| /google | idToken | Native session for CUSTOMER or SELLER |
 | /refresh | refreshToken | same response; previous refresh consumed atomically |
 | /logout | refreshToken | 204; consumes only native refresh |
 | /password | currentPassword, newPassword | Account-authorized, current password checked; 204 then re-login |
 
-Both login routes return accessToken, refreshToken, expiresAt and user (the existing SessionResponse shape). The account's stored role determines access and the app workspace. An optional role sent by an older client can only narrow the allowed account. Technician login uses the new route, so deploy this API with the updated Mobile app. The app tries the technician route only after a 401 from ordinary login. Seller/Staff require an existing seller association. JWTs bind credential_version and use existing tenant/authorization checks. Password changes compare-and-swap the old hash; previous access and refresh fail the existing credential-version check.
+The login routes return accessToken, refreshToken, expiresAt and user (the existing SessionResponse shape). The account's stored role determines access and the app workspace. An optional role sent by an older client can only narrow the allowed account. The app tries the technician route only after a 401 from ordinary password login. Seller/Staff require an existing seller association. JWTs bind credential_version and use existing tenant/authorization checks. Password changes compare-and-swap the old hash; previous access and refresh fail the existing credential-version check.
+
+Google login shares identity validation and account linking rules with web login. The app reads the server audience from `GET /api/auth/config` and sends the Google ID token to `POST /api/mobile/auth/google`. A new Google account starts as CUSTOMER. When an existing email is unlinked, the user must sign in with a password and link Google in web account settings first. The mobile endpoint issues bearer credentials using the existing native refresh and logout routes.
 
 Refresh credentials are cryptographically random 32 bytes, 64 hex characters, stored for seven days in Redis using mobile:refresh:SHA256(token). Browser refresh keys remain refresh:SHA256(token). Neither realm can consume the other. StringGetDeleteAsync provides one-time consumption; this implementation needs the same Redis/Valkey GETDEL support already required by browser refresh. CUSTOMER access expires after 10 minutes, the other supported actors after 15 minutes.
 
